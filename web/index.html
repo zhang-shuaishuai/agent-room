@@ -239,7 +239,7 @@
 <script>
 const TOKEN = "__TOKEN__";
 const LABEL = { idle: "空闲", busy: "正在处理", needs_you: "在终端里等你确认", offline: "不在线" };
-let S = null, cur = "g1", lastKey = "", popIdx = 0, popItems = [], seen = null;
+let S = null, cur = "", lastKey = "", popIdx = 0, popItems = [], seen = null;
 const unread = r => r.msgs.slice(seen[r.id] || 0).filter(m => m.from !== "user" && m.from !== "system").length;
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -319,6 +319,7 @@ function renderSide() {
     const need = r.pending.length > 0;
     item(r.id, avatar("__group"), r.title, need ? "有 agent 想找别的 agent，等你同意" : preview(r) || (r.members.length ? "成员：我、" + r.members.join("、") : "只有你，@ 一个 agent 拉它进群"), [], unread(r), need);
   });
+  if (!S.rooms.some(r => r.kind === "group")) c.append(el("div", "none", "还没有群聊，点 + 建一个。"));
   sect("单聊", "新建 agent", () => { $("errAgent").textContent = ""; $("nm").value = ""; if (!$("cwd").value) $("cwd").value = S.home; $("joinCmd").textContent = "! " + S.cmd + " join 名字"; $("dlgAgent").showModal(); });
   S.agents.forEach(a => {
     const r = S.rooms.find(x => x.id === "dm:" + a.name);
@@ -332,6 +333,14 @@ function renderSide() {
 
 function renderMain() {
   const r = room(), list = $("list"), main = $("main"), top = $("top");
+  $("input").disabled = $("send").disabled = !r;
+  if (!r) {
+    if (lastKey === "none") return;
+    lastKey = "none"; list.replaceChildren(); top.replaceChildren();
+    $("input").placeholder = "先新建一个 agent 或群聊";
+    const e = el("div", "empty"); e.append(el("b", null, "还没有会话"), "点左侧「单聊」旁的 + 新建一个 agent，\n或点「群聊」旁的 + 建一个群。\n左下角有使用说明。"); list.append(e);
+    return;
+  }
   const key = JSON.stringify([cur, r.msgs.length, r.pending, r.members, S.agents.map(a => [a.name, a.status, a.in])]);
   if (key === lastKey) return;
   lastKey = key;
@@ -395,9 +404,9 @@ function renderMain() {
 
 function render() {
   if (!S) return;
-  if (!room()) cur = S.rooms[0].id;
+  if (!room()) cur = S.rooms.length ? S.rooms[0].id : "";
   if (!seen) { seen = {}; S.rooms.forEach(r => seen[r.id] = r.msgs.length); }
-  if (!document.hidden) seen[cur] = room().msgs.length;
+  if (!document.hidden && room()) seen[cur] = room().msgs.length;
   renderSide(); renderMain();
   $("allow").checked = S.allow;
 }
@@ -410,7 +419,7 @@ function atQuery() {
   return m ? { q: m[1], start: before.length - m[0].length } : null;
 }
 function updatePop() {
-  const pop = $("pop"), at = S && room().kind === "group" ? atQuery() : null;
+  const pop = $("pop"), at = S && room() && room().kind === "group" ? atQuery() : null;
   popItems = at ? S.agents.filter(a => a.name.toLowerCase().startsWith(at.q.toLowerCase())) : [];
   if (!popItems.length) { pop.classList.remove("show"); return; }
   popIdx = Math.min(popIdx, popItems.length - 1);
@@ -433,7 +442,7 @@ function pick(name) {
 
 async function send() {
   const i = $("input"), text = i.value.trim();
-  if (!text) return;
+  if (!text || !room()) return;
   $("send").disabled = true;
   const r = await post("/api/send", { room: cur, text });
   $("send").disabled = false;

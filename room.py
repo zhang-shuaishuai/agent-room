@@ -384,7 +384,6 @@ class Hub:
         self.waiting = {}     # agent -> (room id, 发送时它已有的最终回复条数)
         self.allow = False
         self.status = {}
-        self.new_group("群聊")
 
     def _room(self, rid, kind, title):
         self.rooms[rid] = {"id": rid, "kind": kind, "title": title, "msgs": [], "cursor": {}, "got": {},
