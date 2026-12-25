@@ -263,6 +263,7 @@ def tty_alive(a):
 
 class TmuxBackend:
     def __init__(self):
+        self.screens = {}     # agent -> 终端屏幕末尾的文字
         self.cache = {}       # path -> {off 读到哪了, ino, finals, stream}
         self.plock = threading.Lock()
         self.codex_path = {}  # name -> path
@@ -337,6 +338,8 @@ class TmuxBackend:
         else:
             _, pane = sh("tmux", "capture-pane", "-p", "-t", a["tmux"])
         tail = "\n".join(pane.strip().splitlines()[-15:])
+        # 留一份屏幕末尾，它在等你选的时候页面要原样显示出来
+        self.screens[a["name"]] = "\n".join(l.rstrip() for l in pane.rstrip().splitlines() if l.strip())[-1800:]
         # 光标停在编号选项上（权限确认、1/2/3 选择题），或在问是否信任目录
         if re.search(r"^\s*[❯›>]\s*\d+\.\s", tail, re.M) or "Trust this folder" in tail:
             return "needs_you"
@@ -346,6 +349,17 @@ class TmuxBackend:
 
     def add(self, name, kind, cwd):
         return add_agent(name, kind, cwd)
+
+    KEYS = {"up": "Up", "down": "Down", "enter": "Enter", "esc": "Escape"}
+
+    def can_key(self, a):
+        return not a.get("tty")      # 接入的会话每次送字都会多带一个换行，送不了干净的单个按键
+
+    def key(self, a, key):
+        """往它的终端送一个按键。只用于它在等你选择的时候。"""
+        if not self.can_key(a) or key not in self.KEYS:
+            return False
+        return sh("tmux", "send-keys", "-t", a["tmux"], self.KEYS[key])[0] == 0
 
     def close(self, a):
         """结束它的 CLI 并从列表移除。会话记录还在磁盘上。接入的会话只移除，不结束。"""
@@ -476,6 +490,14 @@ class DemoBackend:
 
     def stream(self, a):
         return []
+
+    screens = {}
+
+    def can_key(self, a):
+        return False
+
+    def key(self, a, key):
+        return False
 
     def status(self, a):
         return "busy" if self.busy.get(a["name"]) else "idle"
@@ -629,6 +651,9 @@ class Hub:
 
         def push(text="\n".join(parts)):      # 送进终端要一两秒，放到后台，页面不用等
             if self.b.send(agent, text):
+                with self.lock:
+                    if name in self.waiting:
+                        self.waiting[name]["last"] = time.time()
                 return
             with self.lock:
                 self.waiting.pop(name, None)
@@ -653,7 +678,7 @@ class Hub:
                 return "agent 不在线：" + "、".join(dead)
             # 终端停在选择或确认上时，送进去的回车会被当成"选第一项"，所以必须拦住
             if self.b.status(agents[to[0]]) == "needs_you":
-                return to[0] + " 在终端里等你确认，先去它的终端处理完再发"
+                return to[0] + " 在等你选择，先用对话里的按钮处理，或取消后再发消息"
             room["hops"] = 0
             mid = self._post(room, "user", to if room["kind"] == "group" else [], text)["id"]
             if len(to) == 1:
@@ -732,6 +757,19 @@ class Hub:
             self.waiting.pop(name, None)
             return self.b.restart(a)
 
+    def press(self, name, key):
+        with self.lock:
+            a = next((x for x in self.b.agents() if x["name"] == name), None)
+            if not a or not a["alive"]:
+                return "它不在线"
+            if self.b.status(a) != "needs_you":
+                return "它现在没有在等你选择"
+            if not self.b.key(a, key):
+                return "这个 agent 不支持在页面上操作，去它的终端处理"
+            time.sleep(0.25)
+            self.status[name] = self.b.status(a)      # 马上重读一次屏幕，页面好看到结果
+            return None
+
     def decide(self, rid, pid, ok):
         with self.lock:
             room = self.rooms.get(rid)
@@ -799,6 +837,16 @@ class Hub:
                 if w["got"] >= len(w["queue"]) or (w["got"] >= 1 and quiet):
                     del self.waiting[n]
                     self._relay_done(n, {x["name"]: x for x in agents})
+                elif w["got"] == 0 and self.status[n] == "idle" and time.time() - w["last"] > 30:
+                    # 它已经停下来半分钟了却没有回复：这一轮被取消或中断了，别让页面一直显示正在处理
+                    for rid in dict.fromkeys(self.waiting.pop(n)["queue"]):
+                        if rid in self.rooms:
+                            self._post(self.rooms[rid], "system", [], "%s 这一轮没有给出回复（被取消或中断了）" % n)
+                    for room in self.rooms.values():
+                        for relay in [r for r in room["relays"] if r["wait"] == n]:
+                            room["relays"].remove(relay)
+                            if relay["i"] < len(relay["order"]):
+                                self._post(room, "system", [], "接力中断：%s 没有回复，后面的没有继续" % n)
             amap = {x["name"]: x for x in agents}
             for room in self.rooms.values():
                 for relay in list(room["relays"]):
@@ -820,6 +868,8 @@ class Hub:
                 return "busy" if n in self.waiting and s == "idle" else s
             return {
                 "agents": [{"name": a["name"], "kind": a["kind"], "cwd": a["cwd"], "tmux": a.get("tmux", ""), "status": st(a), "joined": bool(a.get("tty")),
+                            "screen": self.b.screens.get(a["name"], "") if st(a) == "needs_you" else "",
+                            "keys": self.b.can_key(a),
                             "ins": (self.waiting.get(a["name"]) or {}).get("queue", [])} for a in agents],
                 "rooms": [{"id": r["id"], "kind": r["kind"], "title": r["title"], "msgs": r["msgs"][-300:],
                            "pending": r["pending"], "members": list(r["cursor"]),
@@ -990,6 +1040,9 @@ def serve(room, port, token, open_browser):
                 self._json({"ok": True})
             elif self.path == "/api/decide":
                 err = room.decide(str(d.get("room")), str(d.get("id")), bool(d.get("ok")))
+                self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
+            elif self.path == "/api/key":
+                err = room.press(str(d.get("name", "")), str(d.get("key", "")))
                 self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
             elif self.path == "/api/relay_cancel":
                 room.cancel_relay(str(d.get("room")), str(d.get("id")))

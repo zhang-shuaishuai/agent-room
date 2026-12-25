@@ -139,6 +139,12 @@
   .card { align-self: center; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px;
           display: flex; gap: 12px; align-items: center; font-size: 13px; box-shadow: var(--shadow); max-width: 92%; }
   .card.warn { border-color: var(--warn); }
+  .ask { background: var(--panel); border: 1px solid var(--warn); border-radius: 12px; padding: 12px 14px; box-shadow: var(--shadow); }
+  .askhead { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; margin-bottom: 8px; }
+  .screen { margin: 0 0 10px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto;
+            font: 12px/1.55 ui-monospace, Menlo, monospace; white-space: pre; max-height: 46vh; overflow-y: auto; }
+  .keys { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .keys .tip { color: var(--dim); font-size: 12px; }
   .btn { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 5px 13px; cursor: pointer; white-space: nowrap; }
   .btn:hover { background: var(--hover); }
   .btn.primary { background: var(--strong); border-color: var(--strong); color: var(--strong-ink); font-weight: 500; }
@@ -256,7 +262,7 @@
   </ul>
   <h3>状态</h3>
   <ul>
-    <li>红色「!」：它在终端里等你选择或确认，这时发不了消息给它。</li>
+    <li>红色「!」：它在终端里等你选择或确认。对话里会显示它的屏幕，用 ↑ ↓ 回车 取消 来操作；想说别的就先取消再发消息。接入的会话要去它的终端处理。</li>
     <li>「关闭」会结束它的进程。接入的会话只能「移除」，终端里的它不受影响。</li>
   </ul>
 </dialog>
@@ -486,7 +492,7 @@ function renderMain() {
   const r = room(), list = $("list"), main = $("main"), top = $("top");
   $("input").disabled = $("send").disabled = !r;
   if (!r) { renderHome(list, top); return; }
-  const key = JSON.stringify([cur, r.msgs.length, r.pending, r.members, r.relays, S.agents.map(a => [a.name, a.status, a.ins])]);
+  const key = JSON.stringify([cur, r.msgs.length, r.pending, r.members, r.relays, S.agents.map(a => [a.name, a.status, a.ins, a.screen])]);
   if (key === lastKey) return;
   lastKey = key;
   const stick = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
@@ -531,10 +537,21 @@ function renderMain() {
   here.filter(a => a.status === "busy").forEach(a => list.append(typing(a.name)));
   const need = r.kind === "group" ? S.agents.filter(a => a.status === "needs_you" && (a.ins.includes(cur) || r.members.includes(a.name))) : S.agents.filter(a => a.status === "needs_you" && a.name === r.title);
   need.forEach(a => {
-    const d = el("div", "card warn");
-    d.append(el("span", "dot needs_you"), el("span", null, a.name + " 需要你处理：它在终端里等你确认"));
-    if (!S.demo && !S.remote) { const o = el("button", "btn", "打开它的终端"); o.onclick = () => post("/api/open", { name: a.name }); d.append(o); }
-    list.append(d);
+    const d = el("div", "ask");
+    const h = el("div", "askhead"); h.append(el("span", "dot needs_you"), a.name + " 在终端里等你选择");
+    d.append(h);
+    if (a.screen) d.append(el("pre", "screen", a.screen.split("\n").slice(-16).join("\n")));
+    const row = el("div", "keys");
+    if (a.keys) {
+      [["↑", "up"], ["↓", "down"], ["回车", "enter"], ["取消", "esc"]].forEach(([label, key]) => {
+        const b = el("button", "btn" + (key === "enter" ? " primary" : ""), label);
+        b.onclick = async () => { const x = await post("/api/key", { name: a.name, key }); $("err").textContent = x.error || ""; lastKey = ""; refresh(); };
+        row.append(b);
+      });
+      row.append(el("span", "tip", "行首的 ❯ 是当前选中的项"));
+    } else row.append(el("span", "tip", "它是接入的会话，页面上操作不了，要去它的终端处理"));
+    if (!S.demo && !S.remote) { const o = el("button", "btn", "打开它的终端"); o.onclick = () => post("/api/open", { name: a.name }); row.append(o); }
+    d.append(row); list.append(d);
   });
   (r.relays || []).forEach(x => {
     const d = el("div", "card"), nx = x.next[0], na = agent(nx);
