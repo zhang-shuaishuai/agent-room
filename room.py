@@ -665,6 +665,11 @@ def serve(room, port, token, open_browser):
                 d = json.loads(self.rfile.read(n) or b"{}")
             except Exception:
                 return self._json({"error": "bad json"}, 400)
+            if self.path == "/api/unupload":      # 在输入框里把图片删了：文件也删掉
+                f = os.path.realpath(str(d.get("path", "")))
+                if os.path.dirname(os.path.dirname(f)) == os.path.realpath(UPLOADS) and os.path.isfile(f):
+                    os.remove(f)
+                return self._json({"ok": True})
             if self.path == "/api/send":
                 err = room.user_send(str(d.get("room", "")), str(d.get("text", "")).strip())
                 self._json({"error": err} if err else {"ok": True}, 400 if err else 200)

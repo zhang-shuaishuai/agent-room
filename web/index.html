@@ -113,7 +113,19 @@
 
   footer { padding: 8px 24px 18px; }
   .composer { max-width: 820px; margin: 0 auto; position: relative; }
-  .box { display: flex; gap: 8px; align-items: flex-end; background: var(--panel); border: 1px solid var(--line);
+  .inrow { display: flex; gap: 8px; align-items: flex-end; }
+  .atts { display: none; gap: 10px; flex-wrap: wrap; padding: 6px 0 10px; }
+  .atts.has { display: flex; }
+  .att { position: relative; width: 72px; }
+  .att img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); display: block; background: var(--bg); }
+  .att span { display: block; text-align: center; font-size: 11px; color: var(--dim); margin-top: 2px; }
+  .att button { position: absolute; top: -7px; right: -7px; width: 20px; height: 20px; border-radius: 50%; border: 0; cursor: pointer;
+                background: var(--strong); color: var(--strong-ink); font-size: 13px; line-height: 20px; padding: 0; }
+  .pics { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .pics:first-child { margin-top: 2px; }
+  .pic { display: block; text-decoration: none; color: var(--dim); font-size: 11px; text-align: center; }
+  .pic img { display: block; max-width: 180px; max-height: 130px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); }
+  .box { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line);
          border-radius: 16px; padding: 8px 8px 8px 16px; box-shadow: var(--shadow); }
   .box:focus-within { border-color: var(--dim); }
   .box.drop { border-style: dashed; border-color: var(--accent); background: var(--accent-soft); }
@@ -202,7 +214,7 @@
     <li><b>单聊</b>：直接说话，内容不进群。</li>
     <li><b>群聊</b>：输入 @ 选一个 agent。它会看到上次被 @ 之后群里的新内容，然后回复。没被 @ 的 agent 不运行。</li>
     <li>群里和单聊只显示最终回复。具体步骤在它自己的终端里，点「打开它的终端」查看。</li>
-    <li>把图片粘贴或拖进输入框，输入框里显示成 [image1] 这样的标签，agent 收到的是本机路径并按路径读图。关闭 agent 或服务重启时这些图片会被清掉。</li>
+    <li>把图片粘贴或拖进输入框，图片会以缩略图出现在输入框上方，点 × 删除。发送后 agent 收到的是本机路径并按路径读图，正文里可以用 image1、image2 指代。关闭 agent 或服务重启时这些图片会被清掉。</li>
     <li>agent 回复里 @ 了别的 agent 时，默认要你点同意才转过去。打开左下角开关后自动转，最多连续 4 轮。</li>
   </ul>
   <h3>红色「!」</h3>
@@ -235,8 +247,11 @@
     <div class="composer">
       <div class="pop" id="pop"></div>
       <div class="box">
-        <textarea id="input" rows="1"></textarea>
-        <button class="sendbtn" id="send" title="发送" aria-label="发送">↑</button>
+        <div class="atts" id="atts"></div>
+        <div class="inrow">
+          <textarea id="input" rows="1"></textarea>
+          <button class="sendbtn" id="send" title="发送" aria-label="发送">↑</button>
+        </div>
       </div>
       <div class="err" id="err"></div>
     </div>
@@ -245,7 +260,18 @@
 <script>
 const TOKEN = "__TOKEN__";
 const LABEL = { idle: "空闲", busy: "正在处理", needs_you: "在终端里等你确认", offline: "不在线" };
-let draft = {}, imgN = 0;      // 输入框里的 [image1] 对应哪个文件，发送时再换回路径
+let atts = [];                 // 输入框上方待发送的图片，发送时把路径附在消息末尾
+function renderAtts() {
+  const box = $("atts"); box.replaceChildren(); box.classList.toggle("has", atts.length > 0);
+  atts.forEach((path, k) => {
+    const d = el("div", "att"), im = el("img"), x = el("button", null, "×");
+    im.src = "/upload/" + path.slice(path.indexOf("/uploads/") + 9); im.alt = "image" + (k + 1);
+    x.title = "删除这张图片"; x.setAttribute("aria-label", "删除 image" + (k + 1));
+    x.onclick = () => { atts.splice(k, 1); post("/api/unupload", { path }); renderAtts(); $("input").focus(); };
+    d.append(im, x, el("span", null, "image" + (k + 1)));
+    box.append(d);
+  });
+}
 // 地址里记着当前会话，刷新后还在原处
 let S = null, cur = decodeURIComponent(location.hash.slice(1)), lastKey = "", popIdx = 0, popItems = [], seen = null;
 const unread = r => r.msgs.slice(seen[r.id] || 0).filter(m => m.from !== "user" && m.from !== "system").length;
@@ -275,15 +301,25 @@ function rich(text) {
   const frag = document.createDocumentFragment();
   let i = 0, n = 0, m;
   IMG_RE.lastIndex = 0;
-  while ((m = IMG_RE.exec(text))) {       // 图片路径不直接显示，换成 image1、image2 这样的短标签
-    frag.append(richText(text.slice(i, m.index)));
-    const a = el("a", "img", "image" + (++n)), k = m[1].indexOf("/uploads/");
+  const pics = el("div", "pics");
+  let rest = "";
+  while ((m = IMG_RE.exec(text))) {       // 图片路径不直接显示：正文里去掉，下面放缩略图
+    rest += text.slice(i, m.index);
+    const a = el("a", "pic"), k = m[1].indexOf("/uploads/"), label = "image" + (++n);
     a.title = m[1];
-    if (k >= 0) { a.href = "/upload/" + m[1].slice(k + 9); a.target = "_blank"; a.rel = "noopener"; }
-    frag.append(a);
+    if (k >= 0) {
+      a.href = "/upload/" + m[1].slice(k + 9); a.target = "_blank"; a.rel = "noopener";
+      const im = el("img"); im.src = a.href; im.alt = label;
+      im.onerror = () => { im.remove(); a.className = "img"; a.textContent = label + "（已清理）"; };
+      a.append(im);
+    }
+    a.append(label);
+    pics.append(a);
     i = m.index + m[0].length;
   }
-  frag.append(richText(text.slice(i)));
+  rest = (rest + text.slice(i)).replace(/[ \t]+\n/g, "\n").trim();
+  if (rest) frag.append(richText(rest));
+  if (n) frag.append(pics);
   return frag;
 }
 function richText(text) {
@@ -468,12 +504,13 @@ function pick(name) {
 
 async function send() {
   const i = $("input"), text = i.value.trim();
-  if (!text || !room()) return;
+  if ((!text && !atts.length) || !room()) return;
+  const full = [text, atts.map(p => "[图片 " + p + "]").join(" ")].filter(Boolean).join("\n");
   $("send").disabled = true;
-  const r = await post("/api/send", { room: cur, text: text.replace(/\[image\d+\]/g, x => draft[x] ? "[图片 " + draft[x] + "]" : x) });
+  const r = await post("/api/send", { room: cur, text: full });
   $("send").disabled = false;
   $("err").textContent = r.error || "";
-  if (!r.error) { i.value = ""; i.style.height = ""; lastKey = ""; draft = {}; imgN = 0; }
+  if (!r.error) { i.value = ""; i.style.height = ""; lastKey = ""; atts = []; renderAtts(); }
   refresh();
 }
 
@@ -518,11 +555,7 @@ async function addImages(files) {
       const r = await fetch("/api/upload?room=" + encodeURIComponent(cur), { method: "POST", headers: { "Content-Type": f.type, "X-Room-Token": TOKEN }, body: f });
       const j = await r.json();
       if (j.error) { $("err").textContent = j.error; continue; }
-      const label = "[image" + (++imgN) + "]"; draft[label] = j.path;
-      const i = $("input"), at = i.selectionStart, ins = (at && !/\s$/.test(i.value.slice(0, at)) ? " " : "") + label + " ";
-      i.value = i.value.slice(0, at) + ins + i.value.slice(i.selectionEnd);
-      i.selectionStart = i.selectionEnd = at + ins.length;
-      i.dispatchEvent(new Event("input"));
+      atts.push(j.path); renderAtts();
       $("err").textContent = "";
     } catch (e) { $("err").textContent = "图片保存失败"; }
   }
