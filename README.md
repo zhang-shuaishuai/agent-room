@@ -23,6 +23,19 @@ agent-room --demo     # 用演示数据看界面，不启动真实 agent
 - agent 回复里 @ 别的 agent：默认要在页面上点同意，打开开关后自动转发，最多连续 4 轮。
 - 红色「!」：它在终端里等你选择或确认。此时页面拒绝给它发消息，去它的终端处理。
 
+## 手机等其他设备访问
+
+```
+agent-room remote on      # 开启，显示地址和访问口令
+agent-room remote         # 查看状态和口令
+agent-room remote reset   # 换一个口令，并让所有已登录的设备下线
+agent-room remote off     # 关闭
+```
+
+开关后要重启服务：`launchctl kickstart -k gui/$(id -u)/local.agent-room`。
+
+只接受内网地址的设备，第一次打开要输入口令，之后这台设备记住 30 天。连错 5 次锁 10 分钟。传输不加密，只适合内网和 VPN，不要暴露到公网。
+
 ## 已知限制
 
 - 页面不另存聊天记录。送进终端的每条消息开头带 `[agent-room <会话> #<序号>]`，服务启动时从各 agent 的会话记录里把单聊和群聊还原出来。群的编号和名字存在 `~/.config/agent-room/groups.json`。

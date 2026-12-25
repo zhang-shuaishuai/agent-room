@@ -7,7 +7,7 @@
   python3 room.py                                         启动页面服务
   python3 room.py --demo                                  用演示数据启动页面
 """
-import argparse, datetime, glob, hashlib, json, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.parse, uuid, webbrowser
+import argparse, datetime, glob, hashlib, hmac, ipaddress, json, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.parse, uuid, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOME = os.path.expanduser("~")
@@ -93,6 +93,53 @@ def save_registry(items):
     os.makedirs(CONF, exist_ok=True)
     with open(REGISTRY, "w") as f:
         json.dump(items, f, ensure_ascii=False, indent=1)
+
+
+REMOTE_CONF = os.path.join(CONF, "remote.json")    # 手机等其他设备访问：是否开启、访问口令、已登录的设备
+LOGIN_PAGE = """<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-room</title><style>
+body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#fcfbf9;color:#33312d;font:16px/1.6 -apple-system,"PingFang SC",sans-serif}
+form{width:min(86vw,320px)}h1{font:500 24px/1.3 "New York",ui-serif,"Songti SC",serif;margin:0 0 4px}p{color:#9a958b;font-size:13px;margin:0 0 18px}
+input{width:100%;box-sizing:border-box;border:1px solid #ebe7df;border-radius:10px;padding:12px;font:inherit;letter-spacing:.12em;text-transform:uppercase;background:#fff}
+button{width:100%;margin-top:12px;border:0;border-radius:10px;padding:12px;font:inherit;background:#3a3834;color:#fff}
+#e{color:#d9706b;font-size:13px;min-height:20px;margin-top:8px}
+@media(prefers-color-scheme:dark){body{background:#1b1a1c;color:#dddbd6}input{background:#232225;border-color:#2f2e32;color:inherit}button{background:#dddbd6;color:#1b1a1c}}
+</style><form id="f"><h1>agent-room</h1><p>输入访问口令。在电脑上运行 agent-room remote 可以查看。</p>
+<input id="c" autocomplete="off" autocapitalize="characters" autofocus placeholder="访问口令"><button>进入</button><div id="e"></div></form>
+<script>document.getElementById("f").onsubmit=async e=>{e.preventDefault();
+const r=await fetch("/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:document.getElementById("c").value})});
+const j=await r.json();if(j.ok)location.reload();else document.getElementById("e").textContent=j.error||"口令不对"}</script></html>"""
+
+
+def load_remote():
+    try:
+        with open(REMOTE_CONF) as f:
+            c = json.load(f)
+    except Exception:
+        c = {}
+    c.setdefault("enabled", False)
+    c.setdefault("code", "")
+    c.setdefault("sessions", {})
+    return c
+
+
+def save_remote(c):
+    os.makedirs(CONF, exist_ok=True)
+    fd = os.open(REMOTE_CONF, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(c, f, indent=1)
+
+
+def lan_ip():
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))        # 不会真的发包，只是让系统选出默认网卡
+        return s.getsockname()[0]
+    except Exception:
+        return "这台电脑的内网地址"
+    finally:
+        s.close()
 
 
 def load_token():
@@ -772,6 +819,10 @@ class Hub:
 # ---------- HTTP ----------
 
 def serve(room, port, token, open_browser):
+    remote, fails = load_remote(), {}      # fails: 设备地址 -> (输错次数, 锁到什么时候)
+    if isinstance(room.b, DemoBackend):
+        remote["enabled"] = False
+
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -786,10 +837,62 @@ def serve(room, port, token, open_browser):
             self.wfile.write(body)
 
         def _local(self):
-            return self.headers.get("Host", "") in ("127.0.0.1:%d" % port, "localhost:%d" % port)
+            return (self.client_address[0] in ("127.0.0.1", "::1")
+                    and self.headers.get("Host", "") in ("127.0.0.1:%d" % port, "localhost:%d" % port))
+
+        def _who(self):
+            """local：本机浏览器。remote：已用口令登录的其他设备。login：内网设备但还没登录。None：拒绝。"""
+            if self._local():
+                return "local"
+            ip = self.client_address[0]
+            try:
+                addr = ipaddress.ip_address(ip)
+                inner = addr.is_private or addr in ipaddress.ip_network("100.64.0.0/10")
+            except ValueError:
+                inner = False
+            if not remote["enabled"] or not inner or addr.is_loopback:
+                return None
+            m = re.search(r"(?:^|;\s*)ar=([0-9a-f]{32})", self.headers.get("Cookie", ""))
+            return "remote" if m and m.group(1) in remote["sessions"] else "login"
+
+        def _login(self):
+            ip, now = self.client_address[0], time.time()
+            count, until = fails.get(ip, (0, 0))
+            if now < until:
+                return self._json({"error": "试错太多次，%d 分钟后再试" % ((until - now) // 60 + 1)}, 429)
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                code = str(json.loads(self.rfile.read(min(n, 1000)) or b"{}").get("code", ""))
+            except Exception:
+                code = ""
+            norm = lambda x: re.sub(r"[^A-Z0-9]", "", x.upper())
+            if not remote["code"] or not hmac.compare_digest(norm(code), norm(remote["code"])):
+                count += 1
+                fails[ip] = (0, now + 600) if count >= 5 else (count, 0)
+                return self._json({"error": "口令不对"}, 403)
+            fails.pop(ip, None)
+            sid = secrets.token_hex(16)
+            remote["sessions"][sid] = {"ip": ip, "at": int(now)}
+            save_remote(remote)
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Set-Cookie", "ar=%s; Max-Age=2592000; Path=/; HttpOnly; SameSite=Strict" % sid)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
         def do_GET(self):
-            if not self._local():
+            who = self._who()
+            if who == "login" and self.path == "/":
+                html = LOGIN_PAGE.encode()
+                self.send_response(200)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html)))
+                self.end_headers()
+                return self.wfile.write(html)
+            if who not in ("local", "remote"):
                 return self._json({"error": "forbidden"}, 403)
             if self.path == "/":
                 html = open(WEB, encoding="utf-8").read().replace("__TOKEN__", token).encode()
@@ -800,7 +903,7 @@ def serve(room, port, token, open_browser):
                 self.end_headers()
                 self.wfile.write(html)
             elif self.path == "/api/state":
-                self._json(room.state())
+                self._json(dict(room.state(), remote=who == "remote"))
             elif self.path.startswith("/upload/"):     # 页面里点开看粘贴过的图片
                 m = re.fullmatch(r"/upload/([0-9a-f]{12})/([0-9a-f-]+\.(png|jpg|gif|webp))", self.path)
                 f = os.path.join(UPLOADS, m.group(1), m.group(2)) if m else ""
@@ -816,7 +919,10 @@ def serve(room, port, token, open_browser):
                 self._json({"error": "not found"}, 404)
 
         def do_POST(self):
-            if not self._local() or self.headers.get("X-Room-Token") != token:
+            who = self._who()
+            if who == "login" and self.path == "/login":
+                return self._login()
+            if who not in ("local", "remote") or self.headers.get("X-Room-Token") != token:
                 return self._json({"error": "forbidden"}, 403)
             n = int(self.headers.get("Content-Length") or 0)
             if self.path.startswith("/api/upload"):
@@ -895,7 +1001,7 @@ def serve(room, port, token, open_browser):
     print("agent-room 已启动：" + url)
     if open_browser:
         webbrowser.open(url)
-    ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+    ThreadingHTTPServer(("0.0.0.0" if remote["enabled"] else "127.0.0.1", port), H).serve_forever()
 
 
 def add_agent(name, kind, cwd):
@@ -1003,6 +1109,30 @@ def cmd_join(name, kind, want_tty=None):
     print("已接入 agent-room：%s（%s，%s）。之后可以在页面里 @%s。" % (name, kind, tty, name))
 
 
+def cmd_remote(action):
+    """开关手机等其他设备的访问。只接受内网地址，并且要输入口令。"""
+    c = load_remote()
+    if action == "on":
+        if not c["code"]:
+            raw = "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(8))
+            c["code"] = raw[:4] + "-" + raw[4:]
+        c["enabled"] = True
+        save_remote(c)
+    elif action == "off":
+        c["enabled"], c["sessions"] = False, {}
+        save_remote(c)
+    elif action == "reset":
+        c["code"], c["sessions"] = "", {}
+        save_remote(c)
+        return cmd_remote("on") if c["enabled"] else print("口令已清除。")
+    if c["enabled"]:
+        print("其他设备访问：已开启\n地址：http://%s:7788/\n口令：%s\n已登录的设备：%d 台" % (lan_ip(), c["code"], len(c["sessions"])))
+    else:
+        print("其他设备访问：已关闭")
+    if action in ("on", "off"):
+        print("需要重启服务才生效。")
+
+
 def main():
     ap = argparse.ArgumentParser(description="在多个终端 agent 之间传话的本地页面")
     ap.add_argument("--port", type=int, default=7788)
@@ -1017,7 +1147,11 @@ def main():
     j.add_argument("name")
     j.add_argument("--kind", choices=["claude", "codex"])
     j.add_argument("--tty", help="有多个同类会话时，指定是哪个终端，例如 ttys003")
+    r = sub.add_parser("remote", help="开关手机等其他设备的访问")
+    r.add_argument("action", nargs="?", default="status", choices=["on", "off", "status", "reset"])
     args = ap.parse_args()
+    if args.cmd == "remote":
+        return cmd_remote(args.action)
     if args.cmd == "add":
         return cmd_add(args.name, args.kind, args.dir)
     if args.cmd == "join":
