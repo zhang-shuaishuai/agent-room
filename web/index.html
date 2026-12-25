@@ -195,7 +195,7 @@ function renderSide() {
   const lastRoom = S.room[S.room.length - 1];
   const extra = S.pending.length ? [el("span", "badge", String(S.pending.length))] : [];
   c.append(el("div", "sect", "群聊"));
-  item("room", avatar("__group"), "全员群聊", lastRoom ? (lastRoom.from === "user" ? "我" : lastRoom.from) + "：" + lastRoom.text : "我和 " + S.agents.length + " 个 agent", extra);
+  item("room", avatar("__group"), "群聊", lastRoom ? (lastRoom.from === "system" ? "" : (lastRoom.from === "user" ? "我" : lastRoom.from) + "：") + lastRoom.text : "只有你，@ 一个 agent 拉它进群", extra);
   c.append(el("div", "sect", "agent（点开看它的视角）"));
   S.agents.forEach(a => {
     const ev = (S.views[a.name] || []).filter(e => e.role !== "tool");
@@ -213,13 +213,18 @@ function renderMain() {
   const stick = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
   list.replaceChildren();
   if (cur === "room") {
-    $("title").textContent = "全员群聊（" + (S.agents.length + 1) + "）";
-    $("sub").textContent = "成员：我、" + S.agents.map(a => a.name).join("、") + "。被 @ 的 agent 才会说话，并顺带看到它没看过的群消息。";
+    $("title").textContent = "群聊（" + (S.joined.length + 1) + "）";
+    const out = S.agents.filter(a => !S.joined.includes(a.name)).map(a => a.name);
+    $("sub").textContent = "成员：我" + S.joined.map(n => "、" + n).join("") + (out.length ? "。还没进群：" + out.join("、") + "，@ 一下就会进群并读到之前的聊天记录。" : "。");
     $("input").placeholder = "输入 @ 选择要对话的 agent，Enter 发送，Shift+Enter 换行";
-    if (!S.room.length) list.append(el("div", "empty", "这里是你和所有 agent 的群聊。\n输入 @ 选一个 agent 开始。"));
-    S.room.forEach(m => list.append(line(m.from, m.from === "user", m.text, m.ts)));
+    if (!S.room.length) list.append(el("div", "empty", "群里现在只有你。\n输入 @ 把一个 agent 拉进来。它只把最终结果发到群里，具体步骤留在它自己的终端。"));
+    S.room.forEach(m => list.append(m.from === "system" ? el("div", "sys", m.text) : line(m.from, m.from === "user", m.text, m.ts)));
     S.agents.filter(working).forEach(a => list.append(typing(a.name)));
-    S.agents.filter(a => a.status === "needs_you").forEach(a => list.append(el("div", "sys", a.name + " 在终端里等你确认，执行 tmux attach -t " + a.tmux + " 进去处理")));
+    S.agents.filter(a => a.status === "needs_you").forEach(a => {
+      const d = el("div", "card");
+      d.append(el("span", "dot needs_you"), el("span", null, a.name + " 需要你处理：它在终端里等你确认。进入终端：tmux attach -t " + a.tmux));
+      list.append(d);
+    });
     S.pending.forEach(p => {
       const d = el("div", "card");
       d.append(el("span", null, p.from + " 想让 " + p.to + " 参与，是否转给它？"));

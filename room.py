@@ -233,17 +233,22 @@ class Room:
         self.allow = False
         self.hops = 0
         self.status = {}
+        self.got = {}         # agent -> 已作为正文送给它的房间消息 id
 
     def _post(self, frm, to, text):
         m = {"id": len(self.msgs), "from": frm, "to": to, "text": text, "ts": time.strftime("%H:%M")}
         self.msgs.append(m)
         return m
 
-    def _deliver(self, agent, lead):
-        """把 agent 没看过的房间内容 + 这次的话，送进它的终端。"""
+    def _deliver(self, agent, lead, mid):
+        """把 agent 没看过的房间内容 + 这次的话（房间消息 mid），送进它的终端。"""
         name = agent["name"]
+        got = self.got.setdefault(name, set())
+        got.add(mid)
         seen = self.cursor.get(name, 0)
-        news = [m for m in self.msgs[seen:] if m["from"] != name and name not in m["to"]]
+        news = [m for m in self.msgs[seen:] if m["from"] not in (name, "system") and m["id"] not in got]
+        if name not in self.cursor:
+            self._post("system", [], "%s 加入了群聊" % name)
         parts = []
         if news:
             parts.append("【房间里你还没看过的内容，仅供参考】")
@@ -270,15 +275,15 @@ class Room:
             if dead:
                 return "agent 不在线：" + "、".join(dead)
             self.hops = 0
-            self._post("user", to, text)
+            mid = self._post("user", to, text)["id"]
             for n in to:
-                self._deliver(agents[n], "【用户对你说】\n" + text[:CLIP])
+                self._deliver(agents[n], "【用户对你说】\n" + text[:CLIP], mid)
             return None
 
-    def forward(self, frm, to, text):
+    def forward(self, frm, to, text, mid):
         agents = {a["name"]: a for a in self.b.agents()}
         if to in agents and agents[to]["alive"]:
-            self._deliver(agents[to], "【%s 在房间里 @ 了你，请直接回复】\n%s" % (frm, text[:CLIP]))
+            self._deliver(agents[to], "【%s 在房间里 @ 了你，请直接回复】\n%s" % (frm, text[:CLIP]), mid)
 
     def decide(self, pid, ok):
         with self.lock:
@@ -287,7 +292,7 @@ class Room:
                     self.pending.remove(p)
                     if ok:
                         self.hops += 1
-                        self.forward(p["from"], p["to"], p["text"])
+                        self.forward(p["from"], p["to"], p["text"], p["mid"])
 
     def tick(self):
         with self.lock:
@@ -304,14 +309,14 @@ class Room:
                 reply = finals[-1]
                 del self.waiting[n]
                 mentions = [x for x in names if x != n and re.search(r"@%s(?![\w-])" % re.escape(x), reply)]
-                self._post(n, mentions, reply)
+                mid = self._post(n, mentions, reply)["id"]
                 self.cursor[n] = len(self.msgs)
                 for t in mentions:
                     if self.allow and self.hops < MAX_HOPS:
                         self.hops += 1
-                        self.forward(n, t, reply)
+                        self.forward(n, t, reply, mid)
                     else:
-                        self.pending.append({"id": secrets.token_hex(4), "from": n, "to": t, "text": reply})
+                        self.pending.append({"id": secrets.token_hex(4), "from": n, "to": t, "text": reply, "mid": mid})
 
     def state(self):
         with self.lock:
@@ -325,7 +330,7 @@ class Room:
                             "status": "waiting" if a["name"] in self.waiting and self.status.get(a["name"]) == "idle"
                             else self.status.get(a["name"], "idle")} for a in agents],
                 "room": self.msgs[-300:], "pending": self.pending, "allow": self.allow,
-                "hops": self.hops, "max_hops": MAX_HOPS, "views": views,
+                "hops": self.hops, "max_hops": MAX_HOPS, "views": views, "joined": list(self.cursor),
             }
 
 
