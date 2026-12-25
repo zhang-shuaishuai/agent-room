@@ -340,6 +340,11 @@ class TmuxBackend:
         tail = "\n".join(pane.strip().splitlines()[-15:])
         # 留一份屏幕末尾，它在等你选的时候页面要原样显示出来
         self.screens[a["name"]] = "\n".join(l.rstrip() for l in pane.rstrip().splitlines() if l.strip())[-1800:]
+        # Codex 的选择题先收起来排着，要按 Shift+← 才展开成可选的列表。展开不等于作答，替用户展开
+        if "⇧← to answer" in tail:
+            if not a.get("tty"):
+                sh("tmux", "send-keys", "-t", a["tmux"], "S-Left")
+            return "needs_you"
         # 光标停在编号选项上（权限确认、1/2/3 选择题），或在问是否信任目录
         if re.search(r"^\s*[❯›>]\s*\d+\.\s", tail, re.M) or "Trust this folder" in tail:
             return "needs_you"
