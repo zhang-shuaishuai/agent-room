@@ -43,7 +43,7 @@ def mentions(text, names, skip=None):
     if not names:
         return []
     found = re.findall(r"@(%s)(?![A-Za-z0-9_-])" % "|".join(map(re.escape, names)), text)
-    return [n for n in names if n in found]
+    return list(dict.fromkeys(found))       # 按在文字里出现的先后，接力要用这个顺序
 
 
 def sh(*args, data=None):
@@ -415,7 +415,7 @@ class Hub:
 
     def _room(self, rid, kind, title):
         self.rooms[rid] = {"id": rid, "kind": kind, "title": title, "msgs": [], "cursor": {}, "got": {},
-                           "pending": [], "hops": 0}
+                           "pending": [], "hops": 0, "relays": []}
         return self.rooms[rid]
 
     def new_group(self, title):
@@ -482,13 +482,53 @@ class Hub:
             if dead:
                 return "agent 不在线：" + "、".join(dead)
             # 终端停在选择或确认上时，送进去的回车会被当成"选第一项"，所以必须拦住
-            stuck = [n for n in to if self.b.status(agents[n]) == "needs_you"]
-            if stuck:
-                return "、".join(stuck) + " 在终端里等你确认，先去它的终端处理完再发"
+            if self.b.status(agents[to[0]]) == "needs_you":
+                return to[0] + " 在终端里等你确认，先去它的终端处理完再发"
             room["hops"] = 0
             mid = self._post(room, "user", to if room["kind"] == "group" else [], text)["id"]
-            for n in to:
-                self._deliver(room, agents[n], "【用户对你说】\n" + text[:CLIP], mid)
+            if len(to) == 1:
+                self._deliver(room, agents[to[0]], "【用户对你说】\n" + text[:CLIP], mid)
+                return None
+            # 一条消息 @ 了多个：按出现顺序接力，前一个回复了才送给下一个
+            relay = {"id": secrets.token_hex(4), "mid": mid, "text": text, "order": to, "i": 0, "wait": None}
+            room["relays"].append(relay)
+            self._advance(room, relay, agents)
+            return None
+
+    def _advance(self, room, relay, agents):
+        """接力走一步：把消息送给下一个。它在等你确认就先不送，下一轮再试。"""
+        name = relay["order"][relay["i"]]
+        a = agents.get(name)
+        if not a or not a["alive"]:
+            room["relays"].remove(relay)
+            self._post(room, "system", [], "接力中断：%s 不在线" % name)
+            return
+        if self.b.status(a) == "needs_you":
+            return
+        order, i = relay["order"], relay["i"]
+        note = "这条消息按顺序 @ 了 %s。" % "、".join(order)
+        note += "前面的已经回复，现在轮到你。" if i else "你是第一个，你回复后才会轮到后面的。"
+        note += "只做其中交给你的部分。"
+        self._deliver(room, a, "【用户在群里说】（%s）\n%s" % (note, relay["text"][:CLIP]), relay["mid"])
+        relay["wait"], relay["i"] = name, i + 1
+
+    def _relay_done(self, name, agents):
+        """name 回复完了：它身后排着的接力往下走，或者结束。"""
+        for room in self.rooms.values():
+            for relay in list(room["relays"]):
+                if relay["wait"] != name:
+                    continue
+                relay["wait"] = None
+                if relay["i"] >= len(relay["order"]):
+                    room["relays"].remove(relay)
+
+    def cancel_relay(self, rid, pid):
+        with self.lock:
+            room = self.rooms.get(rid)
+            for relay in list(room["relays"]) if room else []:
+                if relay["id"] == pid:
+                    room["relays"].remove(relay)
+                    self._post(room, "system", [], "已取消：不再转给 " + "、".join(relay["order"][relay["i"]:]))
             return None
 
     def _forward(self, room, frm, to, text, mid):
@@ -551,6 +591,11 @@ class Hub:
                     for rid in dict.fromkeys(self.waiting.pop(n)["queue"]):
                         if rid in self.rooms:
                             self._post(self.rooms[rid], "system", [], "%s 的终端已退出，这条消息没有回复" % n)
+                    for room in self.rooms.values():
+                        for relay in [r for r in room["relays"] if r["wait"] == n]:
+                            room["relays"].remove(relay)
+                            if relay["i"] < len(relay["order"]):
+                                self._post(room, "system", [], "接力中断：%s 退出了，后面的没有继续" % n)
                     continue
                 w = self.waiting[n]
 
@@ -561,7 +606,10 @@ class Hub:
                     ats = mentions(reply, names, skip=n) if room["kind"] == "group" else []
                     mid = self._post(room, n, ats, reply)["id"]
                     room["cursor"][n] = len(room["msgs"])
+                    queued = {x for r in room["relays"] for x in r["order"][r["i"]:]}
                     for t in ats:
+                        if t in queued:         # 它本来就排在接力后面，马上会轮到，不用再转一次
+                            continue
                         auto = self.allow and room["hops"] < MAX_HOPS and self._forward(room, n, t, reply, mid)
                         if auto:
                             room["hops"] += 1
@@ -581,6 +629,12 @@ class Hub:
                 quiet = self.status[n] == "idle" and time.time() - w["last"] > 8
                 if w["got"] >= len(w["queue"]) or (w["got"] >= 1 and quiet):
                     del self.waiting[n]
+                    self._relay_done(n, {x["name"]: x for x in agents})
+            amap = {x["name"]: x for x in agents}
+            for room in self.rooms.values():
+                for relay in list(room["relays"]):
+                    if relay["wait"] is None and relay["i"] < len(relay["order"]):
+                        self._advance(room, relay, amap)
 
     def state(self):
         with self.lock:
@@ -599,7 +653,9 @@ class Hub:
                 "agents": [{"name": a["name"], "kind": a["kind"], "cwd": a["cwd"], "tmux": a.get("tmux", ""), "status": st(a), "joined": bool(a.get("tty")),
                             "ins": (self.waiting.get(a["name"]) or {}).get("queue", [])} for a in agents],
                 "rooms": [{"id": r["id"], "kind": r["kind"], "title": r["title"], "msgs": r["msgs"][-300:],
-                           "pending": r["pending"], "members": list(r["cursor"])}
+                           "pending": r["pending"], "members": list(r["cursor"]),
+                           "relays": [{"id": x["id"], "wait": x["wait"], "next": x["order"][x["i"]:]}
+                                      for x in r["relays"] if x["i"] < len(x["order"])]}
                           for r in self.rooms.values() if r["kind"] == "group" or r["id"][3:] in live],
                 "allow": self.allow, "max_hops": MAX_HOPS, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
                 "home": os.path.join(HOME, "myprojects") if os.path.isdir(os.path.join(HOME, "myprojects")) else HOME,
@@ -707,6 +763,9 @@ def serve(room, port, token, open_browser):
             elif self.path == "/api/decide":
                 err = room.decide(str(d.get("room")), str(d.get("id")), bool(d.get("ok")))
                 self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
+            elif self.path == "/api/relay_cancel":
+                room.cancel_relay(str(d.get("room")), str(d.get("id")))
+                self._json({"ok": True})
             elif self.path == "/api/group":
                 self._json({"ok": True, "id": room.new_group(str(d.get("title", "")).strip()[:30])})
             else:

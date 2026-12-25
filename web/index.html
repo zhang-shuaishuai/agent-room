@@ -215,6 +215,7 @@
     <li><b>群聊</b>：输入 @ 选一个 agent。它会看到上次被 @ 之后群里的新内容，然后回复。没被 @ 的 agent 不运行。</li>
     <li>群里和单聊只显示最终回复。具体步骤在它自己的终端里，点「打开它的终端」查看。</li>
     <li>把图片粘贴或拖进输入框，图片会以缩略图出现在输入框上方，点 × 删除。发送后 agent 收到的是本机路径并按路径读图，正文里可以用 image1、image2 指代。关闭 agent 或服务重启时这些图片会被清掉。</li>
+    <li>一条消息里 @ 多个 agent：按名字出现的顺序接力，前一个回复了才轮到下一个，后面的能看到前面的回复。想让它们同时各干各的，就分开发。</li>
     <li>agent 回复里 @ 了别的 agent 时，默认要你点同意才转过去。打开左下角开关后自动转，最多连续 4 轮。</li>
   </ul>
   <h3>红色「!」</h3>
@@ -403,7 +404,7 @@ function renderMain() {
     const e = el("div", "empty"); e.append(el("b", null, "还没有会话"), "点左侧「单聊」旁的 + 新建一个 agent，\n或点「群聊」旁的 + 建一个群。\n左下角有使用说明。"); list.append(e);
     return;
   }
-  const key = JSON.stringify([cur, r.msgs.length, r.pending, r.members, S.agents.map(a => [a.name, a.status, a.ins])]);
+  const key = JSON.stringify([cur, r.msgs.length, r.pending, r.members, r.relays, S.agents.map(a => [a.name, a.status, a.ins])]);
   if (key === lastKey) return;
   lastKey = key;
   const stick = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
@@ -452,6 +453,15 @@ function renderMain() {
     d.append(el("span", "dot needs_you"), el("span", null, a.name + " 需要你处理：它在终端里等你确认"));
     if (!S.demo) { const o = el("button", "btn", "打开它的终端"); o.onclick = () => post("/api/open", { name: a.name }); d.append(o); }
     list.append(d);
+  });
+  (r.relays || []).forEach(x => {
+    const d = el("div", "card"), nx = x.next[0], na = agent(nx);
+    const txt = x.wait ? nx + " 排在 " + x.wait + " 后面，等它回复后开始" + (x.next.length > 1 ? "（之后还有 " + x.next.slice(1).join("、") + "）" : "")
+      : na && na.status === "needs_you" ? "轮到 " + nx + "，但它在终端里等你确认，处理完才会继续" : "正在转给 " + nx + "…";
+    d.append(el("span", null, txt));
+    const c = el("button", "btn", "取消");
+    c.onclick = () => post("/api/relay_cancel", { room: cur, id: x.id }).then(refresh);
+    d.append(c); list.append(d);
   });
   r.pending.forEach(p => {
     const d = el("div", "card");
