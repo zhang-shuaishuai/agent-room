@@ -7,12 +7,29 @@
   python3 room.py                                         启动页面服务
   python3 room.py --demo                                  用演示数据启动页面
 """
-import argparse, glob, json, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, uuid, webbrowser
+import argparse, glob, hashlib, json, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.parse, uuid, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOME = os.path.expanduser("~")
 CONF = os.path.join(HOME, ".config", "agent-room")
 REGISTRY = os.path.join(CONF, "agents.json")
+UPLOADS = os.path.join(CONF, "uploads")     # 粘贴进页面的图片，按会话分目录
+IMAGE_EXT = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
+MAX_UPLOAD = 20 * 1024 * 1024
+
+
+def upload_dir(rid):
+    return os.path.join(UPLOADS, hashlib.sha1(rid.encode()).hexdigest()[:12])
+
+
+def save_upload(rid, ctype, data):
+    d = upload_dir(rid)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    path = os.path.join(d, "%s-%s.%s" % (time.strftime("%H%M%S"), secrets.token_hex(3), IMAGE_EXT[ctype]))
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    return path
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "index.html")
 MAX_HOPS = 4          # agent 互相 @ 的连续自动转发上限
 CLIP = 4000           # 单条消息带给 agent 的最大字数
@@ -493,6 +510,7 @@ class Hub:
             self.b.close(a)
             self.waiting.pop(name, None)
             self.rooms.pop("dm:" + name, None)
+            shutil.rmtree(upload_dir("dm:" + name), ignore_errors=True)
             for r in self.rooms.values():
                 r["pending"] = [p for p in r["pending"] if name not in (p["from"], p["to"])]
                 if name in r["cursor"]:
@@ -620,6 +638,18 @@ def serve(room, port, token, open_browser):
             if not self._local() or self.headers.get("X-Room-Token") != token:
                 return self._json({"error": "forbidden"}, 403)
             n = int(self.headers.get("Content-Length") or 0)
+            if self.path.startswith("/api/upload"):
+                rid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("room", [""])[0]
+                ctype = self.headers.get("Content-Type", "")
+                if ctype not in IMAGE_EXT:
+                    return self._json({"error": "只支持 PNG、JPG、GIF、WebP 图片"}, 400)
+                if not 0 < n <= MAX_UPLOAD:
+                    return self._json({"error": "图片不能超过 20 MB"}, 400)
+                with room.lock:
+                    known = rid in room.rooms
+                if not known:
+                    return self._json({"error": "会话不存在"}, 400)
+                return self._json({"ok": True, "path": save_upload(rid, ctype, self.rfile.read(n))})
             try:
                 d = json.loads(self.rfile.read(n) or b"{}")
             except Exception:
@@ -799,6 +829,8 @@ def main():
         return cmd_add(args.name, args.kind, args.dir)
     if args.cmd == "join":
         return cmd_join(args.name, args.kind, args.tty)
+    if not args.demo:   # 聊天记录只在内存里，服务重启即所有对话结束，图片一并清掉
+        shutil.rmtree(UPLOADS, ignore_errors=True)
     room = Hub(DemoBackend() if args.demo else TmuxBackend())
     serve(room, args.port, load_token(), not args.no_open)
 
