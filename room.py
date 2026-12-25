@@ -165,6 +165,29 @@ class TmuxBackend:
         return add_agent(name, kind, cwd)
 
     def open_terminal(self, a):
+        """已有终端窗口连着它就跳过去，没有才新开一个。"""
+        _, out = sh("tmux", "list-clients", "-t", "=" + a["tmux"], "-F", "#{client_tty}")
+        for tty in out.split():
+            if not re.fullmatch(r"/dev/ttys\d+", tty):
+                continue
+            focus = """tell application "Terminal"
+  repeat with w in windows
+    try
+      repeat with t in tabs of w
+        if tty of t is "%s" then
+          set selected of t to true
+          set frontmost of w to true
+          activate
+          return "ok"
+        end if
+      end repeat
+    end try
+  end repeat
+end tell
+return "none"
+""" % tty
+            if sh("osascript", "-e", focus)[1].strip() == "ok":
+                return True
         script = 'tell application "Terminal"\nactivate\ndo script "tmux attach -t %s"\nend tell' % a["tmux"]
         return sh("osascript", "-e", script)[0] == 0
 

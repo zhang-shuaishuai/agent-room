@@ -44,6 +44,15 @@
   .conv .name { font-weight: 500; display: flex; align-items: center; gap: 6px; }
   .conv .name .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .conv .last { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .num { position: absolute; top: -5px; right: -6px; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 999px;
+         background: var(--warn); color: #fff; font: 600 11px/19px -apple-system, sans-serif; text-align: center;
+         box-shadow: 0 0 0 2px var(--side); letter-spacing: 0; }
+  .conv.on .num { box-shadow: 0 0 0 2px var(--panel); }
+  .num.need { animation: ring 1.6s infinite; }
+  @keyframes ring { 0% { box-shadow: 0 0 0 2px var(--side), 0 0 0 2px rgba(217,112,107,.55); } 100% { box-shadow: 0 0 0 2px var(--side), 0 0 0 9px rgba(217,112,107,0); } }
+  .conv.alert .name { font-weight: 600; }
+  .conv.alert .last { color: var(--ink); }
+  .conv.need .last { color: var(--warn); font-weight: 500; }
   .badge { background: var(--warn); color: #fff; border-radius: 999px; font-size: 11px; padding: 0 6px; line-height: 17px; font-weight: 500; }
   .none { color: var(--dim); font-size: 12px; padding: 4px 10px 8px; }
   .side-foot { border-top: 1px solid var(--line); padding: 12px 18px 14px; font-size: 13px; }
@@ -184,7 +193,8 @@
 <script>
 const TOKEN = "__TOKEN__";
 const LABEL = { idle: "空闲", busy: "正在处理", needs_you: "在终端里等你确认", offline: "不在线" };
-let S = null, cur = "g1", lastKey = "", popIdx = 0, popItems = [];
+let S = null, cur = "g1", lastKey = "", popIdx = 0, popItems = [], seen = null;
+const unread = r => r.msgs.slice(seen[r.id] || 0).filter(m => m.from !== "user" && m.from !== "system").length;
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const idx = name => Math.max(0, S.agents.findIndex(a => a.name === name));
@@ -248,8 +258,10 @@ function renderSide() {
     const s = el("div", "sect"); s.append(el("span", null, label));
     const b = el("button", "add", "+"); b.title = title; b.setAttribute("aria-label", title); b.onclick = onAdd; s.append(b); c.append(s);
   };
-  const item = (id, av, name, last, extra) => {
-    const b = el("button", "conv" + (cur === id ? " on" : "")), t = el("div", "txt"), n = el("div", "name");
+  let total = 0;
+  const item = (id, av, name, last, extra, count, need) => {
+    const b = el("button", "conv" + (cur === id ? " on" : "") + (count || need ? " alert" : "") + (need ? " need" : "")), t = el("div", "txt"), n = el("div", "name");
+    if (count || need) { av.append(el("span", "num" + (need ? " need" : ""), need ? "!" : String(count))); total += count || 1; }
     n.append(el("span", "n", name)); (extra || []).forEach(x => n.append(x));
     t.append(n, el("div", "last", last)); b.append(av, t);
     b.onclick = () => { cur = id; lastKey = ""; $("err").textContent = ""; render(); $("input").focus(); };
@@ -257,15 +269,17 @@ function renderSide() {
   };
   sect("群聊", "新建群聊", () => { $("gt").value = ""; $("dlgGroup").showModal(); });
   S.rooms.filter(r => r.kind === "group").forEach(r => {
-    const extra = r.pending.length ? [el("span", "badge", String(r.pending.length))] : [];
-    item(r.id, avatar("__group"), r.title, preview(r) || (r.members.length ? "成员：我、" + r.members.join("、") : "只有你，@ 一个 agent 拉它进群"), extra);
+    const need = r.pending.length > 0;
+    item(r.id, avatar("__group"), r.title, need ? "有 agent 想找别的 agent，等你同意" : preview(r) || (r.members.length ? "成员：我、" + r.members.join("、") : "只有你，@ 一个 agent 拉它进群"), [], unread(r), need);
   });
   sect("单聊", "新建 agent", () => { $("errAgent").textContent = ""; $("nm").value = ""; if (!$("cwd").value) $("cwd").value = S.home; $("dlgAgent").showModal(); });
   S.agents.forEach(a => {
     const r = S.rooms.find(x => x.id === "dm:" + a.name);
-    const last = a.status === "needs_you" ? "在终端里等你确认" : a.status === "offline" ? "不在线" : (r && preview(r)) || "还没聊过";
-    item("dm:" + a.name, avatar(a.name, "", a.status), a.name, last, [el("span", "kind", a.kind === "claude" ? "Claude Code" : "Codex")]);
+    const need = a.status === "needs_you";
+    const last = need ? "需要你处理：在终端里等你确认" : a.status === "offline" ? "不在线" : (r && preview(r)) || "还没聊过";
+    item("dm:" + a.name, avatar(a.name, "", a.status), a.name, last, [el("span", "kind", a.kind === "claude" ? "Claude Code" : "Codex")], r ? unread(r) : 0, need);
   });
+  document.title = (total ? "(" + total + ") " : "") + "agent-room";
   if (!S.agents.length) c.append(el("div", "none", "还没有 agent，点右上角 + 新建一个。"));
 }
 
@@ -319,6 +333,8 @@ function renderMain() {
 function render() {
   if (!S) return;
   if (!room()) cur = S.rooms[0].id;
+  if (!seen) { seen = {}; S.rooms.forEach(r => seen[r.id] = r.msgs.length); }
+  if (!document.hidden) seen[cur] = room().msgs.length;
   renderSide(); renderMain();
   $("allow").checked = S.allow;
 }
