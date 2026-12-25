@@ -7,7 +7,7 @@
   python3 room.py                                         启动页面服务
   python3 room.py --demo                                  用演示数据启动页面
 """
-import argparse, glob, hashlib, json, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.parse, uuid, webbrowser
+import argparse, datetime, glob, hashlib, json, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.parse, uuid, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOME = os.path.expanduser("~")
@@ -35,6 +35,36 @@ MAX_HOPS = 4          # agent 互相 @ 的连续自动转发上限
 CLIP = 4000           # 单条消息带给 agent 的最大字数
 NAME_RE = re.compile(r"[\w-]{1,24}")   # 中文、字母、数字、下划线、短横线
 NAME_HINT = "名字可以用中文、字母、数字、下划线、短横线，不能有空格和标点，最长 24 个字"
+
+
+GROUPS = os.path.join(CONF, "groups.json")   # 群的编号和名字。聊天内容不存，启动时从各 agent 的对话记录里还原
+# 送进终端的每条消息开头带这个标记：会话、会话名、消息编号、类型（u 用户说 / r 接力 / f 另一个 agent 转来）
+MARK = "[agent-room %s #%d]"            # 会话（g1、g2 是群，dm 是单聊）、这个会话里的第几条消息
+MARK_RE = re.compile(r"^\[agent-room (\S+) #(\d+)\][ \t]*")
+# 真正要它回应的那句话之前的一行，例如 "用户远程发来：" "评测 @ 了你："；正文是这一行之后的全部
+LEAD_RE = re.compile(r"(?m)^(?:\[agent-room [^\]\n]+\] )?(?:用户[^\n：]*远程发来|[^\n：]+ @ 了你)[^\n：]*：[ \t]*$")
+REMOTE = "（用户不在终端前，只看最终回复）"   # 只在它第一次进这个会话时提一句
+JOINED = "  ⏎  "      # 接入的会话收不了多行，换行被压成这个
+
+
+def load_groups():
+    try:
+        with open(GROUPS) as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def epoch(ts):
+    try:
+        return datetime.datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return 0.0
+
+
+def clock(t):
+    lt = time.localtime(t)
+    return time.strftime("%H:%M" if lt[:3] == time.localtime()[:3] else "%m-%d %H:%M", lt)
 
 
 def mentions(text, names, skip=None):
@@ -93,63 +123,49 @@ def _text_of(content, kinds):
     return ""
 
 
-def parse_claude(path):
-    """返回 (events, finals)。events: 该 agent 视角的完整过程；finals: 每轮的最终回复。"""
-    events, finals = [], []
-    for line in open(path, errors="replace"):
-        try:
-            d = json.loads(line)
-        except Exception:
-            continue
-        if d.get("isSidechain") or d.get("isMeta"):
-            continue
-        m, ts = d.get("message") or {}, d.get("timestamp", "")
-        if d.get("type") == "user":
-            t = _text_of(m.get("content"), ("text",)).strip()
-            if t and not t.startswith("<"):
-                events.append({"role": "user", "text": t, "ts": ts})
-        elif d.get("type") == "assistant":
-            c = m.get("content")
-            for x in c if isinstance(c, list) else []:
-                if x.get("type") == "tool_use":
-                    arg = json.dumps(x.get("input", {}), ensure_ascii=False)
-                    events.append({"role": "tool", "text": "%s %s" % (x.get("name"), arg[:160]), "ts": ts})
-            t = _text_of(c, ("text",)).strip()
-            if t:
-                events.append({"role": "assistant", "text": t, "ts": ts})
-                if m.get("stop_reason") == "end_turn":
-                    finals.append(t)
-    return events, finals
+def scan_claude(line, finals, stream):
+    """读 Claude Code 会话记录的一行。finals: 每轮的最终回复；stream: 按先后排列的 ("user"|"final", 文字, 时间)。"""
+    if b'"type":"user"' not in line and b'"end_turn"' not in line:      # 先粗筛，记录文件可能很大
+        return
+    try:
+        d = json.loads(line)
+    except Exception:
+        return
+    if d.get("isSidechain") or d.get("isMeta"):
+        return
+    m, ts = d.get("message") or {}, d.get("timestamp", "")
+    if d.get("type") == "user":
+        t = _text_of(m.get("content"), ("text",))
+        # 行数多的输入会被当成"粘贴内容"包一层标签，拆掉
+        t = re.sub(r'<pasted_content id="[^"]*">\n?(.*?)\n?</pasted_content[^>]*>', r"\1", t, flags=re.S).strip()
+        if t and not t.startswith("<"):
+            stream.append(("user", t, ts))
+    elif d.get("type") == "assistant" and m.get("stop_reason") == "end_turn":
+        t = _text_of(m.get("content"), ("text",)).strip()
+        if t:
+            finals.append(t)
+            stream.append(("final", t, ts))
 
 
-def parse_codex(path):
-    events, finals = [], []
-    for line in open(path, errors="replace"):
-        try:
-            d = json.loads(line)
-        except Exception:
-            continue
-        p, ts = d.get("payload"), d.get("timestamp", "")
-        if not isinstance(p, dict):
-            continue
-        if d.get("type") == "response_item":
-            k = p.get("type")
-            if k == "message" and p.get("role") == "user":
-                t = _text_of(p.get("content"), ("input_text", "text")).strip()
-                if t and not t.startswith("<"):
-                    events.append({"role": "user", "text": t, "ts": ts})
-            elif k == "message" and p.get("role") == "assistant":
-                t = _text_of(p.get("content"), ("output_text", "text")).strip()
-                if t:
-                    events.append({"role": "assistant", "text": t, "ts": ts})
-            elif k in ("function_call", "custom_tool_call"):
-                arg = str(p.get("arguments") or p.get("input") or "")
-                events.append({"role": "tool", "text": "%s %s" % (p.get("name"), arg[:160]), "ts": ts})
-        elif d.get("type") == "event_msg" and p.get("type") == "task_complete":
-            t = (p.get("last_agent_message") or "").strip()
-            if t:
-                finals.append(t)
-    return events, finals
+def scan_codex(line, finals, stream):
+    if b'"task_complete"' not in line and b'"role":"user"' not in line:
+        return
+    try:
+        d = json.loads(line)
+    except Exception:
+        return
+    p, ts = d.get("payload"), d.get("timestamp", "")
+    if not isinstance(p, dict):
+        return
+    if d.get("type") == "response_item" and p.get("type") == "message" and p.get("role") == "user":
+        t = _text_of(p.get("content"), ("input_text", "text")).strip()
+        if t and not t.startswith("<"):
+            stream.append(("user", t, ts))
+    elif d.get("type") == "event_msg" and p.get("type") == "task_complete":
+        t = (p.get("last_agent_message") or "").strip()
+        if t:
+            finals.append(t)
+            stream.append(("final", t, ts))
 
 
 # ---------- 系统终端的标签页（接入的已有会话用） ----------
@@ -200,7 +216,8 @@ def tty_alive(a):
 
 class TmuxBackend:
     def __init__(self):
-        self.cache = {}       # path -> (mtime, size, events, finals)
+        self.cache = {}       # path -> {off 读到哪了, ino, finals, stream}
+        self.plock = threading.Lock()
         self.codex_path = {}  # name -> path
 
     def agents(self):
@@ -241,12 +258,29 @@ class TmuxBackend:
         p = self._transcript(a)
         if not p:
             return [], []
-        st = os.stat(p)
-        c = self.cache.get(p)
-        if not c or c[0] != st.st_mtime or c[1] != st.st_size:
-            ev, fin = (parse_claude if a["kind"] == "claude" else parse_codex)(p)
-            c = self.cache[p] = (st.st_mtime, st.st_size, ev, fin)
-        return c[2], c[3]
+        return [], self._parsed(a, p)["finals"]
+
+    def _parsed(self, a, p):
+        """只读文件里新增的部分。记录文件可以有几个 GB，而且 agent 干活时一直在追加。"""
+        with self.plock:
+            st = os.stat(p)
+            c = self.cache.get(p)
+            if not c or st.st_size < c["off"] or st.st_ino != c["ino"]:
+                c = self.cache[p] = {"off": 0, "ino": st.st_ino, "finals": [], "stream": []}
+            if st.st_size > c["off"]:
+                scan = scan_claude if a["kind"] == "claude" else scan_codex
+                with open(p, "rb") as f:
+                    f.seek(c["off"])
+                    for line in f:
+                        if not line.endswith(b"\n"):      # 最后一行还没写完，下次再读
+                            break
+                        c["off"] += len(line)
+                        scan(line, c["finals"], c["stream"])
+            return c
+
+    def stream(self, a):
+        p = self._transcript(a)
+        return list(self._parsed(a, p)["stream"]) if p else []
 
     def status(self, a):
         if not a["alive"]:
@@ -378,6 +412,9 @@ class DemoBackend:
         d = self.data[a["name"]]
         return d["events"], d["finals"]
 
+    def stream(self, a):
+        return []
+
     def status(self, a):
         return "busy" if self.busy.get(a["name"]) else "idle"
 
@@ -389,7 +426,7 @@ class DemoBackend:
 
         def later():
             time.sleep(2.5)
-            ask = text.split("】")[-1].strip()
+            ask = text.split("：\n")[-1].strip()
             if "问" in ask and ("@" + n) in ask and "@" not in ask.replace("@" + n, ""):
                 reply = "（演示）这个我需要 @%s 确认一下截图点位。" % other
             else:
@@ -415,40 +452,111 @@ class Hub:
 
     def _room(self, rid, kind, title):
         self.rooms[rid] = {"id": rid, "kind": kind, "title": title, "msgs": [], "cursor": {}, "got": {},
-                           "pending": [], "hops": 0, "relays": []}
+                           "pending": [], "hops": 0, "relays": [], "seq": 1}
         return self.rooms[rid]
+
+    def _save_groups(self):
+        if isinstance(self.b, DemoBackend):
+            return
+        os.makedirs(CONF, exist_ok=True)
+        with open(GROUPS, "w") as f:
+            json.dump([{"id": r["id"], "title": r["title"]} for r in self.rooms.values() if r["kind"] == "group"],
+                      f, ensure_ascii=False, indent=1)
 
     def new_group(self, title):
         with self.lock:
-            n = 1 + sum(1 for r in self.rooms.values() if r["kind"] == "group")
-            return self._room("g%d" % n, "group", title or "群聊 %d" % n)["id"]
+            n = 1 + max([int(r["id"][1:]) for r in self.rooms.values() if re.fullmatch(r"g\d+", r["id"])] or [0])
+            title = re.sub(r"[|\[\]\n]", " ", title).strip() or "群聊 %d" % n
+            rid = self._room("g%d" % n, "group", title)["id"]
+            self._save_groups()
+            return rid
+
+    def restore(self):
+        """启动时从各 agent 自己的对话记录里，把单聊和群聊还原出来。页面不另存历史。"""
+        agents = self.b.agents()
+        streams = {a["name"]: self.b.stream(a) for a in agents}     # 大文件第一次读要几秒，不占着锁
+        with self.lock:
+            for g in load_groups():
+                if g["id"] not in self.rooms:
+                    self._room(g["id"], "group", g["title"])
+            names = [a["name"] for a in agents]
+            found = {}     # 会话 -> {title, users: {编号: 消息}, replies: [消息], seen: {agent: 它最后一次收发的时间}}
+            for a in agents:
+                n, cur, open_rid = a["name"], None, None
+                for role, text, ts in streams[n]:
+                    t = epoch(ts)
+                    if role == "user":
+                        text = text.replace(JOINED, "\n")
+                        m = MARK_RE.match(text)
+                        if not m:              # 直接在终端里说的话，不属于页面
+                            cur = None
+                            continue
+                        cur = open_rid = "dm:" + n if m.group(1) == "dm" else m.group(1)
+                        f = found.setdefault(cur, {"title": "", "users": {}, "replies": [], "seen": {}})
+                        f["seen"][n] = t
+                        heads = list(LEAD_RE.finditer(text))
+                        if heads and " @ 了你" in heads[-1].group(0):
+                            continue           # 另一个 agent 转来的，那句话在对方自己的记录里
+                        body = text[heads[-1].end():].strip() if heads else text[m.end():].strip()
+                        k = int(m.group(2))
+                        old = f["users"].get(k)
+                        if not old or t < old["t"]:
+                            f["users"][k] = {"n": k, "from": "user", "text": body, "t": t}
+                    elif cur:
+                        found[cur]["replies"].append({"from": n, "text": text, "t": t})
+                        found[cur]["seen"][n] = t
+                        open_rid = None
+                if open_rid and a["alive"] and self.b.status(a) == "busy":     # 重启时它还在回这条
+                    self.waiting[n] = {"queue": [open_rid], "base": len(self.b.read(a)[1]), "got": 0, "last": time.time()}
+            for rid, f in found.items():
+                if rid.startswith("dm:"):
+                    if rid[3:] not in names:
+                        continue
+                    room = self._dm(rid[3:])
+                else:
+                    room = self.rooms.get(rid) or self._room(rid, "group", f["title"] or rid)
+                room["seq"] = max(list(f["users"]) + [0]) + 1
+                for m in sorted(list(f["users"].values()) + f["replies"], key=lambda x: x["t"]):
+                    to = mentions(m["text"], names) if room["kind"] == "group" and m["from"] == "user" else []
+                    if "n" not in m:
+                        m["n"], room["seq"] = room["seq"], room["seq"] + 1
+                    room["msgs"].append(dict(m, id=len(room["msgs"]), to=to, ts=clock(m["t"])))
+                for n, t in f["seen"].items():
+                    room["cursor"][n] = sum(1 for m in room["msgs"] if m["t"] <= t + 1)
+            self._save_groups()
 
     def _dm(self, name):
         return self.rooms.get("dm:" + name) or self._room("dm:" + name, "dm", name)
 
     def _post(self, room, frm, to, text):
-        m = {"id": len(room["msgs"]), "from": frm, "to": to, "text": text, "ts": time.strftime("%H:%M")}
+        m = {"id": len(room["msgs"]), "n": room["seq"], "from": frm, "to": to, "text": text,
+             "t": time.time(), "ts": time.strftime("%H:%M")}
+        room["seq"] += 1
         room["msgs"].append(m)
         return m
 
-    def _deliver(self, room, agent, lead, mid):
-        """把 agent 在这个会话里没看过的内容 + 这次的话，送进它的终端。"""
+    def _deliver(self, room, agent, lead, text, mid, kind="u"):
+        """把 agent 在这个会话里没看过的内容 + 这次的话，送进它的终端。开头带标记，重启后靠它还原聊天记录。
+        lead 是一句很短的来源说明，比如 "用户远程发来"；text 是正文。"""
         name = agent["name"]
+        if name not in room["cursor"]:
+            lead += REMOTE
         got = room["got"].setdefault(name, set())
         got.add(mid)
         seen = room["cursor"].get(name, 0)
         news = [m for m in room["msgs"][seen:] if m["from"] not in (name, "system") and m["id"] not in got]
         if room["kind"] == "group" and name not in room["cursor"]:
             self._post(room, "system", [], "%s 加入了群聊" % name)
-        parts = []
+        mark = MARK % ("dm" if room["kind"] == "dm" else room["id"], room["msgs"][mid]["n"])
         if news:
-            parts.append("【群聊「%s」里你还没看过的内容，仅供参考】" % room["title"])
+            parts = [mark + " 群里你没看过的："]
             for m in news:
                 who = "用户" if m["from"] == "user" else m["from"]
                 tgt = (" → " + "、".join(m["to"])) if m["to"] else ""
                 parts.append("%s%s：%s" % (who, tgt, m["text"][:CLIP]))
-            parts.append("")
-        parts.append(lead)
+            parts += [lead + "：", text[:CLIP]]
+        else:
+            parts = [mark + " " + lead + "：", text[:CLIP]]
         _, finals = self.b.read(agent)
         room["cursor"][name] = len(room["msgs"])
         w = self.waiting.get(name)
@@ -487,7 +595,8 @@ class Hub:
             room["hops"] = 0
             mid = self._post(room, "user", to if room["kind"] == "group" else [], text)["id"]
             if len(to) == 1:
-                self._deliver(room, agents[to[0]], "【用户对你说】\n" + text[:CLIP], mid)
+                where = "在群聊「%s」" % room["title"] if room["kind"] == "group" else ""
+                self._deliver(room, agents[to[0]], "用户%s远程发来" % where, text, mid)
                 return None
             # 一条消息 @ 了多个：按出现顺序接力，前一个回复了才送给下一个
             relay = {"id": secrets.token_hex(4), "mid": mid, "text": text, "order": to, "i": 0, "wait": None}
@@ -506,10 +615,8 @@ class Hub:
         if self.b.status(a) == "needs_you":
             return
         order, i = relay["order"], relay["i"]
-        note = "这条消息按顺序 @ 了 %s。" % "、".join(order)
-        note += "前面的已经回复，现在轮到你。" if i else "你是第一个，你回复后才会轮到后面的。"
-        note += "只做其中交给你的部分。"
-        self._deliver(room, a, "【用户在群里说】（%s）\n%s" % (note, relay["text"][:CLIP]), relay["mid"])
+        note = "依次 @ 了 %s，%s" % ("、".join(order), "轮到你了" if i else "你先来")
+        self._deliver(room, a, "用户在群聊「%s」远程发来（%s）" % (room["title"], note), relay["text"], relay["mid"], "r")
         relay["wait"], relay["i"] = name, i + 1
 
     def _relay_done(self, name, agents):
@@ -537,7 +644,7 @@ class Hub:
             return False
         if self.b.status(agents[to]) == "needs_you":
             return False
-        return self._deliver(room, agents[to], "【%s 在群聊里 @ 了你，请直接回复】\n%s" % (frm, text[:CLIP]), mid)
+        return self._deliver(room, agents[to], "%s 在群聊「%s」 @ 了你" % (frm, room["title"]), text, mid, "f")
 
     def close_agent(self, name):
         with self.lock:
@@ -772,6 +879,10 @@ def serve(room, port, token, open_browser):
                 self._json({"error": "not found"}, 404)
 
     def loop():
+        try:
+            room.restore()      # 页面先能打开，聊天记录随后出现
+        except Exception as e:
+            print("restore error:", e, file=sys.stderr)
         while True:
             try:
                 room.tick()
@@ -911,8 +1022,9 @@ def main():
         return cmd_add(args.name, args.kind, args.dir)
     if args.cmd == "join":
         return cmd_join(args.name, args.kind, args.tty)
-    if not args.demo:   # 聊天记录只在内存里，服务重启即所有对话结束，图片一并清掉
-        shutil.rmtree(UPLOADS, ignore_errors=True)
+    for f in glob.glob(os.path.join(UPLOADS, "*", "*")):      # 聊天记录重启后还在，图片不能跟着清；只清一周前的
+        if time.time() - os.path.getmtime(f) > 7 * 86400:
+            os.remove(f)
     room = Hub(DemoBackend() if args.demo else TmuxBackend())
     serve(room, args.port, load_token(), not args.no_open)
 
