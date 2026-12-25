@@ -3,6 +3,7 @@
 
 用法:
   python3 room.py add <名字> <claude|codex> [--dir 目录]   在 tmux 里启动一个 agent 并登记
+  ! python3 room.py join <名字>                           在已有会话里输入，把这个会话接进来
   python3 room.py                                         启动页面服务
   python3 room.py --demo                                  用演示数据启动页面
 """
@@ -123,6 +124,50 @@ def parse_codex(path):
     return events, finals
 
 
+# ---------- 系统终端的标签页（接入的已有会话用） ----------
+
+TAB_SCRIPT = """on run argv
+  set target to item 1 of argv
+  set act to item 2 of argv
+  tell application "Terminal"
+    repeat with w in windows
+      try
+        repeat with i from 1 to count of tabs of w
+          set t to tab i of w
+          if tty of t is target then
+            if act is "send" then
+              do script (item 3 of argv) in t
+              return "ok"
+            else if act is "enter" then
+              do script (character id 13) in t
+              return "ok"
+            else if act is "read" then
+              return contents of tab i of w
+            else if act is "focus" then
+              set selected of t to true
+              set frontmost of w to true
+              activate
+              return "ok"
+            end if
+          end if
+        end repeat
+      end try
+    end repeat
+  end tell
+  return "__none__"
+end run"""
+
+
+def tab(tty, act, text=""):
+    code, out = sh("osascript", "-e", TAB_SCRIPT, tty, act, text)
+    return None if code != 0 or out.strip() == "__none__" else out
+
+
+def tty_alive(a):
+    _, out = sh("ps", "-t", a["tty"].replace("/dev/", ""), "-o", "command=")
+    return a["kind"] in out
+
+
 # ---------- 后端：真实 tmux ----------
 
 class TmuxBackend:
@@ -133,9 +178,11 @@ class TmuxBackend:
     def agents(self):
         code, out = sh("tmux", "list-sessions", "-F", "#{session_name}")
         alive = set(out.split()) if code == 0 else set()
-        return [dict(a, alive=a["tmux"] in alive) for a in load_registry()]
+        return [dict(a, alive=tty_alive(a) if a.get("tty") else a["tmux"] in alive) for a in load_registry()]
 
     def _transcript(self, a):
+        if a.get("tty"):
+            return a["transcript"] if os.path.exists(a.get("transcript") or "") else None
         if a["kind"] == "claude":
             enc = re.sub(r"[^A-Za-z0-9]", "-", a["cwd"])
             p = os.path.join(HOME, ".claude", "projects", enc, a["session_id"] + ".jsonl")
@@ -176,7 +223,10 @@ class TmuxBackend:
     def status(self, a):
         if not a["alive"]:
             return "offline"
-        _, pane = sh("tmux", "capture-pane", "-p", "-t", a["tmux"])
+        if a.get("tty"):
+            pane = tab(a["tty"], "read") or ""
+        else:
+            _, pane = sh("tmux", "capture-pane", "-p", "-t", a["tmux"])
         tail = "\n".join(pane.strip().splitlines()[-15:])
         # 光标停在编号选项上（权限确认、1/2/3 选择题），或在问是否信任目录
         if re.search(r"^\s*[❯›>]\s*\d+\.\s", tail, re.M) or "Trust this folder" in tail:
@@ -189,14 +239,17 @@ class TmuxBackend:
         return add_agent(name, kind, cwd)
 
     def close(self, a):
-        """结束它的 CLI 并从列表移除。会话记录还在磁盘上。"""
-        sh("tmux", "kill-session", "-t", "=" + a["tmux"])
+        """结束它的 CLI 并从列表移除。会话记录还在磁盘上。接入的会话只移除，不结束。"""
+        if not a.get("tty"):
+            sh("tmux", "kill-session", "-t", "=" + a["tmux"])
         save_registry([x for x in load_registry() if x["name"] != a["name"]])
 
     def restart(self, a):
         """CLI 退出后，带着原来的会话重新启动。"""
         if a["alive"]:
             return None
+        if a.get("tty"):
+            return "它是接入的会话，页面没法重启。在终端里重新打开后再 join 一次"
         if a["kind"] == "claude":
             cmd = ("claude --resume %s -n %s" if self._transcript(a) else "claude --session-id %s -n %s") % (a["session_id"], a["name"])
         else:
@@ -213,6 +266,8 @@ class TmuxBackend:
         """已有终端窗口连着它就跳过去，没有才新开一个。"""
         if not a["alive"]:
             return False
+        if a.get("tty"):
+            return tab(a["tty"], "focus") is not None
         _, out = sh("tmux", "list-clients", "-t", "=" + a["tmux"], "-F", "#{client_tty}")
         for tty in out.split():
             if not re.fullmatch(r"/dev/ttys\d+", tty):
@@ -239,6 +294,12 @@ return "none"
         return sh("osascript", "-e", script)[0] == 0
 
     def send(self, a, text):
+        if a.get("tty"):
+            # 这个接口遇到换行就会提交，所以压成一行
+            ok = tab(a["tty"], "send", re.sub(r"\s*\n+\s*", "  ⏎  ", text.strip())) is not None
+            time.sleep(0.6)
+            tab(a["tty"], "enter")          # 这个接口自带的换行不会提交，要单独送一个回车符
+            return ok
         buf = "room-" + a["name"]
         sh("tmux", "load-buffer", "-b", buf, "-", data=text)
         code, _ = sh("tmux", "paste-buffer", "-p", "-d", "-b", buf, "-t", a["tmux"])
@@ -487,12 +548,12 @@ class Hub:
                 s = self.status.get(n, "idle")
                 return "busy" if n in self.waiting and s == "idle" else s
             return {
-                "agents": [{"name": a["name"], "kind": a["kind"], "cwd": a["cwd"], "tmux": a["tmux"], "status": st(a),
+                "agents": [{"name": a["name"], "kind": a["kind"], "cwd": a["cwd"], "tmux": a.get("tmux", ""), "status": st(a), "joined": bool(a.get("tty")),
                             "in": self.waiting.get(a["name"], [None])[0]} for a in agents],
                 "rooms": [{"id": r["id"], "kind": r["kind"], "title": r["title"], "msgs": r["msgs"][-300:],
                            "pending": r["pending"], "members": list(r["cursor"])}
                           for r in self.rooms.values() if r["kind"] == "group" or r["id"][3:] in live],
-                "allow": self.allow, "max_hops": MAX_HOPS, "demo": isinstance(self.b, DemoBackend),
+                "allow": self.allow, "max_hops": MAX_HOPS, "script": os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
                 "home": os.path.join(HOME, "myprojects") if os.path.isdir(os.path.join(HOME, "myprojects")) else HOME,
             }
 
@@ -592,8 +653,8 @@ def serve(room, port, token, open_browser):
 def add_agent(name, kind, cwd):
     """在 tmux 里启动一个 agent 并登记。成功返回 None，失败返回原因。"""
     tm, sid = "room-" + name, str(uuid.uuid4())
-    if sh("tmux", "has-session", "-t", "=" + tm)[0] == 0:
-        return "已有同名 agent 在运行"
+    if sh("tmux", "has-session", "-t", "=" + tm)[0] == 0 or any(a["name"] == name and a.get("tty") for a in load_registry()):
+        return "已有同名 agent"
     cmd = "claude --session-id %s -n %s" % (sid, name) if kind == "claude" else "codex"
     code, _ = sh("tmux", "new-session", "-d", "-s", tm, "-x", "200", "-y", "50", "-c", cwd, cmd)
     if code != 0:
@@ -614,6 +675,52 @@ def cmd_add(name, kind, cwd):
     print("已启动 %s（%s）。进入它的终端：tmux attach -t room-%s" % (name, kind, name))
 
 
+def cmd_join(name, kind):
+    """在一个正在跑的 Claude Code / Codex 会话里执行（! python3 room.py join 名字），把它接进来。"""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", name):
+        sys.exit("名字只能用字母、数字、下划线、短横线")
+    tty, pid = None, os.getpid()
+    for _ in range(12):                      # 顺着父进程往上找终端和 CLI 类型
+        _, out = sh("ps", "-o", "ppid=,tty=,command=", "-p", str(pid))
+        parts = out.split(None, 2)
+        if len(parts) < 3:
+            break
+        ppid, t, cmd = parts
+        if t.startswith("ttys") and not tty:
+            tty = "/dev/" + t
+        exe = os.path.basename(cmd.split()[0])
+        if not kind and exe in ("claude", "codex"):
+            kind = exe
+        if not kind and "codex" in cmd:
+            kind = "codex"
+        if not kind and "claude" in cmd:
+            kind = "claude"
+        pid = int(ppid)
+        if pid <= 1:
+            break
+    if not tty:
+        sys.exit("找不到所在的终端。请在系统自带终端里运行的会话中执行")
+    if not kind:
+        sys.exit("认不出是 Claude Code 还是 Codex，请加 --kind claude 或 --kind codex")
+    if tab(tty, "read") is None:
+        sys.exit("这个会话不在系统自带的终端里（或终端没有授权脚本控制），暂不支持")
+    cwd = os.getcwd()
+    if kind == "claude":
+        sid = os.environ.get("CLAUDE_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID")
+        files = glob.glob(os.path.join(HOME, ".claude", "projects", "*", (sid or "*") + ".jsonl"))
+    else:
+        files = [f for f in glob.glob(os.path.join(HOME, ".codex", "sessions", "*", "*", "*", "rollout-*.jsonl"))
+                 if time.time() - os.path.getmtime(f) < 3600]
+        files = [f for f in files if not json.loads(open(f).readline()).get("payload", {}).get("parent_thread_id")]
+    if not files:
+        sys.exit("找不到这个会话的记录文件")
+    transcript = max(files, key=os.path.getmtime)   # 刚执行了这条命令，当前会话的记录是最新的
+    reg = [a for a in load_registry() if a["name"] != name and a.get("tty") != tty]
+    reg.append({"name": name, "kind": kind, "tty": tty, "cwd": cwd, "transcript": transcript, "started": time.time()})
+    save_registry(reg)
+    print("已接入 agent-room：%s（%s，%s）。之后可以在页面里 @%s。" % (name, kind, tty, name))
+
+
 def main():
     ap = argparse.ArgumentParser(description="在多个终端 agent 之间传话的本地页面")
     ap.add_argument("--port", type=int, default=7788)
@@ -624,9 +731,14 @@ def main():
     a.add_argument("name")
     a.add_argument("kind", choices=["claude", "codex"])
     a.add_argument("--dir", default=".")
+    j = sub.add_parser("join", help="在已有会话里执行，把这个会话接进来")
+    j.add_argument("name")
+    j.add_argument("--kind", choices=["claude", "codex"])
     args = ap.parse_args()
     if args.cmd == "add":
         return cmd_add(args.name, args.kind, args.dir)
+    if args.cmd == "join":
+        return cmd_join(args.name, args.kind)
     room = Hub(DemoBackend() if args.demo else TmuxBackend())
     serve(room, args.port, load_token(), not args.no_open)
 

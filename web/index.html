@@ -140,6 +140,10 @@
   .seg label { flex: 1; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; font-weight: 500; }
   .seg label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
   .seg input { accent-color: var(--accent); margin: 0 7px 0 0; }
+  .join { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--dim); line-height: 1.7; }
+  .join b { display: block; color: var(--ink); font-weight: 500; font-size: 13px; }
+  .join code { display: block; margin-top: 6px; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+               font: 12px/1.5 ui-monospace, Menlo, monospace; color: var(--ink); word-break: break-all; user-select: all; }
   .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 </style>
 </head>
@@ -166,6 +170,7 @@
   <input type="text" id="cwd" autocomplete="off">
   <div class="err" id="errAgent"></div>
   <div class="acts"><button class="btn" data-close>取消</button><button class="btn primary" id="createAgent">创建</button></div>
+  <div class="join"><b>接入一个正在跑的会话</b>在那个会话的输入框里输入下面这行（名字自己换），它会原地加入，不用退出：<code id="joinCmd"></code></div>
 </dialog>
 
 <dialog id="dlgGroup">
@@ -273,7 +278,7 @@ function renderSide() {
     const need = r.pending.length > 0;
     item(r.id, avatar("__group"), r.title, need ? "有 agent 想找别的 agent，等你同意" : preview(r) || (r.members.length ? "成员：我、" + r.members.join("、") : "只有你，@ 一个 agent 拉它进群"), [], unread(r), need);
   });
-  sect("单聊", "新建 agent", () => { $("errAgent").textContent = ""; $("nm").value = ""; if (!$("cwd").value) $("cwd").value = S.home; $("dlgAgent").showModal(); });
+  sect("单聊", "新建 agent", () => { $("errAgent").textContent = ""; $("nm").value = ""; if (!$("cwd").value) $("cwd").value = S.home; $("joinCmd").textContent = "! python3 " + S.script + " join 名字"; $("dlgAgent").showModal(); });
   S.agents.forEach(a => {
     const r = S.rooms.find(x => x.id === "dm:" + a.name);
     const need = a.status === "needs_you";
@@ -308,13 +313,18 @@ function renderMain() {
       sub.textContent = `${a.kind === "claude" ? "Claude Code" : "Codex"} · ${a.cwd} · ${LABEL[a.status] || a.status}`;
       const act = (label, fn) => { const o = el("button", "link", label); o.onclick = fn; sub.append(o); };
       const call = (path) => async () => { const x = await post(path, { name: a.name }); $("err").textContent = x.error || ""; lastKey = ""; refresh(); };
-      if (a.status === "offline") act("重新启动", call("/api/restart"));
+      if (a.status === "offline" && !a.joined) act("重新启动", call("/api/restart"));
       else if (!S.demo) act("打开它的终端", call("/api/open"));
-      act("关闭", () => { if (confirm("关闭 " + a.name + "？\n会结束它的终端进程，并从列表里移除。")) call("/api/close")(); });
+      if (a.joined) act("移除", () => { if (confirm("把 " + a.name + " 从页面移除？\n它是接入的会话，终端里的它不受影响。")) call("/api/close")(); });
+      else act("关闭", () => { if (confirm("关闭 " + a.name + "？\n会结束它的终端进程，并从列表里移除。")) call("/api/close")(); });
     }
     $("input").placeholder = "直接对 " + r.title + " 说话，这里的内容不会进群";
     if (!r.msgs.length) { const e = el("div", "empty"); e.append(el("b", null, "和 " + r.title + " 的单聊"), "这里只有你和它。\n它的具体步骤在自己的终端里，这里只显示最终回复。"); list.append(e); }
-    if (a && a.status === "offline") {
+    if (a && a.status === "offline" && a.joined) {
+      const d = el("div", "card warn");
+      d.append(el("span", null, a.name + " 所在的终端已关闭或会话已退出。重新打开后在里面再 join 一次。"));
+      list.append(d);
+    } else if (a && a.status === "offline") {
       const d = el("div", "card warn");
       d.append(el("span", null, a.name + " 的终端已退出。重新启动会接着原来的对话。"));
       const y = el("button", "btn primary", "重新启动");
