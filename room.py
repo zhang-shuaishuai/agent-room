@@ -893,6 +893,9 @@ def serve(room, port, token, open_browser):
     if isinstance(room.b, DemoBackend):
         remote["enabled"] = False
 
+    def note(*a):       # 登录相关的事记到日志里，出了"进不去"的问题才有据可查
+        print(time.strftime("%m-%d %H:%M:%S"), *a, file=sys.stderr, flush=True)
+
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -921,14 +924,21 @@ def serve(room, port, token, open_browser):
             except ValueError:
                 inner = False
             if not remote["enabled"] or not inner or addr.is_loopback:
+                if self.path == "/":
+                    note("拒绝访问", ip, "不是内网地址" if remote["enabled"] else "其他设备访问未开启")
                 return None
             m = re.search(r"(?:^|;\s*)ar=([0-9a-f]{32})", self.headers.get("Cookie", ""))
-            return "remote" if m and m.group(1) in remote["sessions"] else "login"
+            if m and m.group(1) in remote["sessions"]:
+                return "remote"
+            if self.path == "/":
+                note("要求输入口令", ip, "带了过期或未知的登录凭据" if m else "没有登录凭据")
+            return "login"
 
         def _login(self):
             ip, now = self.client_address[0], time.time()
             count, until = fails.get(ip, (0, 0))
             if now < until:
+                note("登录被锁", ip)
                 return self._json({"error": "试错太多次，%d 分钟后再试" % ((until - now) // 60 + 1)}, 429)
             n = int(self.headers.get("Content-Length") or 0)
             try:
@@ -939,11 +949,13 @@ def serve(room, port, token, open_browser):
             if not remote["code"] or not hmac.compare_digest(norm(code), norm(remote["code"])):
                 count += 1
                 fails[ip] = (0, now + 600) if count >= 5 else (count, 0)
+                note("口令错误", ip, "第 %d 次" % count)
                 return self._json({"error": "口令不对"}, 403)
             fails.pop(ip, None)
             sid = secrets.token_hex(16)
             remote["sessions"][sid] = {"ip": ip, "at": int(now)}
             save_remote(remote)
+            note("登录成功", ip)
             body = b'{"ok": true}'
             self.send_response(200)
             self.send_header("Set-Cookie", "ar=%s; Max-Age=2592000; Path=/; HttpOnly; SameSite=Strict" % sid)
