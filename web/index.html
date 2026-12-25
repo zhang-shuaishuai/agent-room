@@ -305,10 +305,21 @@ function renderMain() {
     title.textContent = r.title;
     if (a) {
       sub.textContent = `${a.kind === "claude" ? "Claude Code" : "Codex"} · ${a.cwd} · ${LABEL[a.status] || a.status}`;
-      if (!S.demo) { const o = el("button", "link", "打开它的终端"); o.onclick = () => post("/api/open", { name: a.name }); sub.append(o); }
+      const act = (label, fn) => { const o = el("button", "link", label); o.onclick = fn; sub.append(o); };
+      const call = (path) => async () => { const x = await post(path, { name: a.name }); $("err").textContent = x.error || ""; lastKey = ""; refresh(); };
+      if (a.status === "offline") act("重新启动", call("/api/restart"));
+      else if (!S.demo) act("打开它的终端", call("/api/open"));
+      act("关闭", () => { if (confirm("关闭 " + a.name + "？\n会结束它的终端进程，并从列表里移除。")) call("/api/close")(); });
     }
     $("input").placeholder = "直接对 " + r.title + " 说话，这里的内容不会进群";
     if (!r.msgs.length) { const e = el("div", "empty"); e.append(el("b", null, "和 " + r.title + " 的单聊"), "这里只有你和它。\n它的具体步骤在自己的终端里，这里只显示最终回复。"); list.append(e); }
+    if (a && a.status === "offline") {
+      const d = el("div", "card warn");
+      d.append(el("span", null, a.name + " 的终端已退出。重新启动会接着原来的对话。"));
+      const y = el("button", "btn primary", "重新启动");
+      y.onclick = async () => { const x = await post("/api/restart", { name: a.name }); $("err").textContent = x.error || ""; lastKey = ""; refresh(); };
+      d.append(y); list.append(d);
+    }
   }
   r.msgs.forEach(m => list.append(m.from === "system" ? el("div", "sys", m.text) : line(m.from, m.from === "user", m.text, m.ts)));
   here.filter(a => a.status === "busy").forEach(a => list.append(typing(a.name)));

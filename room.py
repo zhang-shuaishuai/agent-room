@@ -164,8 +164,28 @@ class TmuxBackend:
     def add(self, name, kind, cwd):
         return add_agent(name, kind, cwd)
 
+    def close(self, a):
+        """结束它的 CLI 并从列表移除。会话记录还在磁盘上。"""
+        sh("tmux", "kill-session", "-t", "=" + a["tmux"])
+        save_registry([x for x in load_registry() if x["name"] != a["name"]])
+
+    def restart(self, a):
+        """CLI 退出后，带着原来的会话重新启动。"""
+        if a["alive"]:
+            return None
+        if a["kind"] == "claude":
+            cmd = ("claude --resume %s -n %s" if self._transcript(a) else "claude --session-id %s -n %s") % (a["session_id"], a["name"])
+        else:
+            p = self._transcript(a)
+            m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", p or "")
+            cmd = "codex resume %s" % m.group(1) if m else "codex"
+        code, _ = sh("tmux", "new-session", "-d", "-s", a["tmux"], "-x", "200", "-y", "50", "-c", a["cwd"], cmd)
+        return None if code == 0 else "重新启动失败"
+
     def open_terminal(self, a):
         """已有终端窗口连着它就跳过去，没有才新开一个。"""
+        if not a["alive"]:
+            return False
         _, out = sh("tmux", "list-clients", "-t", "=" + a["tmux"], "-F", "#{client_tty}")
         for tty in out.split():
             if not re.fullmatch(r"/dev/ttys\d+", tty):
@@ -231,6 +251,12 @@ class DemoBackend:
 
     def open_terminal(self, a):
         return False
+
+    def close(self, a):
+        self.data.pop(a["name"], None)
+
+    def restart(self, a):
+        return None
 
     def read(self, a):
         d = self.data[a["name"]]
@@ -345,6 +371,29 @@ class Hub:
             return False
         return self._deliver(room, agents[to], "【%s 在群聊里 @ 了你，请直接回复】\n%s" % (frm, text[:CLIP]), mid)
 
+    def close_agent(self, name):
+        with self.lock:
+            a = next((x for x in self.b.agents() if x["name"] == name), None)
+            if not a:
+                return "没有这个 agent"
+            self.b.close(a)
+            self.waiting.pop(name, None)
+            self.rooms.pop("dm:" + name, None)
+            for r in self.rooms.values():
+                r["pending"] = [p for p in r["pending"] if name not in (p["from"], p["to"])]
+                if name in r["cursor"]:
+                    del r["cursor"][name]
+                    self._post(r, "system", [], "%s 已关闭，退出了群聊" % name)
+            return None
+
+    def restart_agent(self, name):
+        with self.lock:
+            a = next((x for x in self.b.agents() if x["name"] == name), None)
+            if not a:
+                return "没有这个 agent"
+            self.waiting.pop(name, None)
+            return self.b.restart(a)
+
     def decide(self, rid, pid, ok):
         with self.lock:
             room = self.rooms.get(rid)
@@ -368,6 +417,11 @@ class Hub:
                 n = a["name"]
                 self.status[n] = self.b.status(a)
                 if n not in self.waiting:
+                    continue
+                if not a["alive"]:
+                    room = self.rooms.get(self.waiting.pop(n)[0])
+                    if room:
+                        self._post(room, "system", [], "%s 的终端已退出，这条消息没有回复" % n)
                     continue
                 rid, base = self.waiting[n]
                 _, finals = self.b.read(a)
@@ -470,7 +524,11 @@ def serve(room, port, token, open_browser):
             elif self.path == "/api/open":
                 a = next((x for x in room.b.agents() if x["name"] == d.get("name")), None)
                 ok = bool(a) and room.b.open_terminal(a)
-                self._json({"ok": True} if ok else {"error": "打不开终端"}, 200 if ok else 400)
+                self._json({"ok": True} if ok else {"error": "它的终端已退出，先重新启动" if a and not a["alive"] else "打不开终端"}, 200 if ok else 400)
+            elif self.path in ("/api/close", "/api/restart"):
+                fn = room.close_agent if self.path == "/api/close" else room.restart_agent
+                err = fn(str(d.get("name", "")))
+                self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
             elif self.path == "/api/allow":
                 room.allow = bool(d.get("allow"))
                 self._json({"ok": True})
