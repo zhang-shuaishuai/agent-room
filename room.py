@@ -154,7 +154,8 @@ class TmuxBackend:
             return "offline"
         _, pane = sh("tmux", "capture-pane", "-p", "-t", a["tmux"])
         tail = "\n".join(pane.strip().splitlines()[-15:])
-        if re.search(r"^\s*[❯>›]?\s*1\.\s+(Yes|是)", tail, re.M) or "Trust this folder" in tail:
+        # 光标停在编号选项上（权限确认、1/2/3 选择题），或在问是否信任目录
+        if re.search(r"^\s*[❯›>]\s*\d+\.\s", tail, re.M) or "Trust this folder" in tail:
             return "needs_you"
         if re.search(r"esc to interrupt", tail, re.I):
             return "busy"
