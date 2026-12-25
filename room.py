@@ -405,10 +405,25 @@ return "none"
     def send(self, a, text):
         if a.get("tty"):
             # 这个接口遇到换行就会提交，所以压成一行
-            ok = tab(a["tty"], "send", re.sub(r"\s*\n+\s*", "  ⏎  ", text.strip())) is not None
-            time.sleep(0.6)
-            tab(a["tty"], "enter")          # 这个接口自带的换行不会提交，要单独送一个回车符
-            return ok
+            flat = re.sub(r"\s*\n+\s*", JOINED, text.strip())
+            if tab(a["tty"], "send", flat) is None:
+                return False
+            # 这个接口自带的换行不会提交，要单独送回车。长消息要打一会儿字才进完，
+            # 回车送早了会被当成正文的一部分，所以等屏幕上出现消息结尾再送，没提交成功就重试
+            tail = re.sub(r"\s+", "", flat)[-12:]
+            squash = lambda: re.sub(r"\s+", "", tab(a["tty"], "read") or "")
+            for _ in range(40):
+                time.sleep(0.5)
+                if tail in squash()[-400:]:
+                    break
+            for _ in range(4):
+                if self.status(dict(a, alive=True)) == "needs_you":     # 它弹了选择题，这时回车会选中第一项
+                    break
+                tab(a["tty"], "enter")
+                time.sleep(1.5)
+                if tail not in squash()[-80:]:      # 消息已经不在屏幕最末尾，说明提交出去了
+                    break
+            return True
         buf = a["tmux"] + "-buf"
         sh("tmux", "load-buffer", "-b", buf, "-", data=text)
         code, _ = sh("tmux", "paste-buffer", "-p", "-d", "-b", buf, "-t", a["tmux"])
