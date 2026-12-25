@@ -611,6 +611,7 @@ def serve(room, port, token, open_browser):
         def _json(self, obj, code=200):
             body = json.dumps(obj, ensure_ascii=False).encode()
             self.send_response(code)
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -625,6 +626,7 @@ def serve(room, port, token, open_browser):
             if self.path == "/":
                 html = open(WEB, encoding="utf-8").read().replace("__TOKEN__", token).encode()
                 self.send_response(200)
+                self.send_header("Cache-Control", "no-store")     # 页面常改，别让浏览器用旧的
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(html)))
                 self.end_headers()
