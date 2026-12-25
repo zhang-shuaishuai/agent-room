@@ -409,7 +409,7 @@ class Hub:
         self.b = backend
         self.lock = threading.RLock()
         self.rooms = {}       # id -> room
-        self.waiting = {}     # agent -> {room, base 已同步到第几条最终回复, sends 发了几条, got 收到几条, last 最近一条的时间}
+        self.waiting = {}     # agent -> {queue 每次发送所在的会话, base 已同步到第几条最终回复, got 收到几条, last 最近一条的时间}
         self.allow = False
         self.status = {}
 
@@ -452,10 +452,10 @@ class Hub:
         _, finals = self.b.read(agent)
         room["cursor"][name] = len(room["msgs"])
         w = self.waiting.get(name)
-        if w:               # 它还没回完又来一条：照送，由 CLI 自己决定排队还是合并
-            w["sends"] += 1
+        if w:               # 它还没回完又来一条（可以来自别的会话）：照送，由 CLI 自己决定排队还是合并
+            w["queue"].append(room["id"])
         else:
-            self.waiting[name] = {"room": room["id"], "base": len(finals), "sends": 1, "got": 0, "last": time.time()}
+            self.waiting[name] = {"queue": [room["id"]], "base": len(finals), "got": 0, "last": time.time()}
 
         def push(text="\n".join(parts)):      # 送进终端要一两秒，放到后台，页面不用等
             if self.b.send(agent, text):
@@ -481,9 +481,6 @@ class Hub:
             dead = [n for n in to if not agents[n]["alive"]]
             if dead:
                 return "agent 不在线：" + "、".join(dead)
-            busy = [n for n in to if n in self.waiting and self.waiting[n]["room"] != room["id"]]
-            if busy:
-                return "、".join(busy) + " 正在另一个会话里处理消息，等它回复后再发"
             # 终端停在选择或确认上时，送进去的回车会被当成"选第一项"，所以必须拦住
             stuck = [n for n in to if self.b.status(agents[n]) == "needs_you"]
             if stuck:
@@ -551,17 +548,16 @@ class Hub:
                 if n not in self.waiting:
                     continue
                 if not a["alive"]:
-                    room = self.rooms.get(self.waiting.pop(n)["room"])
-                    if room:
-                        self._post(room, "system", [], "%s 的终端已退出，这条消息没有回复" % n)
+                    for rid in dict.fromkeys(self.waiting.pop(n)["queue"]):
+                        if rid in self.rooms:
+                            self._post(self.rooms[rid], "system", [], "%s 的终端已退出，这条消息没有回复" % n)
                     continue
                 w = self.waiting[n]
-                room = self.rooms[w["room"]]
-                _, finals = self.b.read(a)
-                for reply in finals[w["base"]:]:      # 等待期间它每给出一条最终回复，就同步一条
-                    w["base"] += 1
-                    w["got"] += 1
-                    w["last"] = time.time()
+
+                def publish(rid, reply):
+                    room = self.rooms.get(rid)
+                    if not room:
+                        return
                     ats = mentions(reply, names, skip=n) if room["kind"] == "group" else []
                     mid = self._post(room, n, ats, reply)["id"]
                     room["cursor"][n] = len(room["msgs"])
@@ -571,10 +567,19 @@ class Hub:
                             room["hops"] += 1
                         else:
                             room["pending"].append({"id": secrets.token_hex(4), "from": n, "to": t, "text": reply, "mid": mid})
-                # 回复数够了就结束等待；CLI 把几条消息合并成一轮时回复会少于发送数，
-                # 这时看它的屏幕：已经空闲并且安静了一会儿，也结束等待
+
+                _, finals = self.b.read(a)
+                # 等待期间它给出的每条最终回复，同步到所有还在等它的会话。
+                # 分不清哪条回复对应哪条消息（CLI 可能排队、合并、乱序），所以不猜，都给。
+                for reply in finals[w["base"]:]:
+                    w["base"] += 1
+                    w["got"] += 1
+                    w["last"] = time.time()
+                    for rid in dict.fromkeys(w["queue"]):
+                        publish(rid, reply)
+                # 回复数够了就结束；合并成一轮时回复会少于发送数，它空闲并安静一会儿后也结束
                 quiet = self.status[n] == "idle" and time.time() - w["last"] > 8
-                if w["got"] >= w["sends"] or (w["got"] >= 1 and quiet):
+                if w["got"] >= len(w["queue"]) or (w["got"] >= 1 and quiet):
                     del self.waiting[n]
 
     def state(self):
@@ -592,7 +597,7 @@ class Hub:
                 return "busy" if n in self.waiting and s == "idle" else s
             return {
                 "agents": [{"name": a["name"], "kind": a["kind"], "cwd": a["cwd"], "tmux": a.get("tmux", ""), "status": st(a), "joined": bool(a.get("tty")),
-                            "in": (self.waiting.get(a["name"]) or {}).get("room")} for a in agents],
+                            "ins": (self.waiting.get(a["name"]) or {}).get("queue", [])} for a in agents],
                 "rooms": [{"id": r["id"], "kind": r["kind"], "title": r["title"], "msgs": r["msgs"][-300:],
                            "pending": r["pending"], "members": list(r["cursor"])}
                           for r in self.rooms.values() if r["kind"] == "group" or r["id"][3:] in live],

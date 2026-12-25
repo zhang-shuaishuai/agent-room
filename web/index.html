@@ -403,13 +403,13 @@ function renderMain() {
     const e = el("div", "empty"); e.append(el("b", null, "还没有会话"), "点左侧「单聊」旁的 + 新建一个 agent，\n或点「群聊」旁的 + 建一个群。\n左下角有使用说明。"); list.append(e);
     return;
   }
-  const key = JSON.stringify([cur, r.msgs.length, r.pending, r.members, S.agents.map(a => [a.name, a.status, a.in])]);
+  const key = JSON.stringify([cur, r.msgs.length, r.pending, r.members, S.agents.map(a => [a.name, a.status, a.ins])]);
   if (key === lastKey) return;
   lastKey = key;
   const stick = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
   list.replaceChildren(); top.replaceChildren();
   const head = el("div"), title = el("div", "title"), sub = el("div", "sub"); head.append(title, sub);
-  const here = S.agents.filter(a => a.in === cur);
+  const here = S.agents.filter(a => a.ins.includes(cur));
 
   if (r.kind === "group") {
     top.append(avatar("__group"), head);
@@ -446,7 +446,7 @@ function renderMain() {
   }
   r.msgs.forEach(m => list.append(m.from === "system" ? el("div", "sys", m.text) : line(m.from, m.from === "user", m.text, m.ts)));
   here.filter(a => a.status === "busy").forEach(a => list.append(typing(a.name)));
-  const need = r.kind === "group" ? S.agents.filter(a => a.status === "needs_you" && (a.in === cur || r.members.includes(a.name))) : S.agents.filter(a => a.status === "needs_you" && a.name === r.title);
+  const need = r.kind === "group" ? S.agents.filter(a => a.status === "needs_you" && (a.ins.includes(cur) || r.members.includes(a.name))) : S.agents.filter(a => a.status === "needs_you" && a.name === r.title);
   need.forEach(a => {
     const d = el("div", "card warn");
     d.append(el("span", "dot needs_you"), el("span", null, a.name + " 需要你处理：它在终端里等你确认"));
