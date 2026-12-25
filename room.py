@@ -140,18 +140,25 @@ class TmuxBackend:
             enc = re.sub(r"[^A-Za-z0-9]", "-", a["cwd"])
             p = os.path.join(HOME, ".claude", "projects", enc, a["session_id"] + ".jsonl")
             return p if os.path.exists(p) else None
-        p = self.codex_path.get(a["name"])
-        if p:
+        p = self.codex_path.get(a["name"]) or a.get("transcript")
+        if p and os.path.exists(p):
             return p
-        for f in sorted(glob.glob(os.path.join(HOME, ".codex", "sessions", "*", "*", "*", "rollout-*.jsonl")), reverse=True):
-            if os.path.getmtime(f) < a["started"] - 5:
-                break
+        # Codex 不让指定会话 id：取启动之后、同目录下最早出现的那份记录。
+        # 同一会话后面还会派生出别的记录文件（比如自动审批），所以不能取最新的。
+        files = [f for f in glob.glob(os.path.join(HOME, ".codex", "sessions", "*", "*", "*", "rollout-*.jsonl"))
+                 if os.path.getctime(f) >= a["started"] - 5]
+        for f in sorted(files, key=os.path.getctime):
             try:
                 meta = json.loads(open(f).readline()).get("payload", {})
             except Exception:
                 continue
-            if meta.get("cwd") == a["cwd"] and os.path.getctime(f) >= a["started"] - 5:
+            if meta.get("cwd") == a["cwd"] and not meta.get("parent_thread_id"):
                 self.codex_path[a["name"]] = f
+                reg = load_registry()
+                for x in reg:
+                    if x["name"] == a["name"]:
+                        x["transcript"] = f
+                save_registry(reg)
                 return f
         return None
 
@@ -197,7 +204,10 @@ class TmuxBackend:
             m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", p or "")
             cmd = "codex resume %s" % m.group(1) if m else "codex"
         code, _ = sh("tmux", "new-session", "-d", "-s", a["tmux"], "-x", "200", "-y", "50", "-c", a["cwd"], cmd)
-        return None if code == 0 else "重新启动失败"
+        time.sleep(2)
+        if code != 0 or sh("tmux", "has-session", "-t", "=" + a["tmux"])[0] != 0:
+            return "重新启动失败：它启动后立刻退出了"
+        return None
 
     def open_terminal(self, a):
         """已有终端窗口连着它就跳过去，没有才新开一个。"""
