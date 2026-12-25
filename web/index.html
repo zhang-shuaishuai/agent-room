@@ -314,7 +314,8 @@ function renderAtts() {
 }
 // 地址里记着当前会话，刷新后还在原处
 let S = null, cur = "", lastKey = "", popIdx = 0, popItems = [], seen = null;     // cur 为空 = 主页；刷新后总是回主页
-const unread = r => r.msgs.slice(seen[r.id] || 0).filter(m => m.from !== "user" && m.from !== "system").length;
+let bootId = null;
+const unread = r => seen ? r.msgs.slice(seen[r.id] || 0).filter(m => m.from !== "user" && m.from !== "system").length : 0;
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const idx = name => Math.max(0, S.agents.findIndex(a => a.name === name));
@@ -592,8 +593,11 @@ function render() {
   if (!S) return;
   if (!room()) cur = "";
   document.body.classList.toggle("athome", !cur);
-  if (!seen) { seen = {}; S.rooms.forEach(r => seen[r.id] = r.msgs.length); }
-  if (!document.hidden && room()) seen[cur] = room().msgs.length;
+  // 第一次拿到完整记录时，现有消息都算已读。服务重启后记录要过几秒才还原完，等还原完再算，
+  // 不然还原出来的旧消息会全被当成新消息
+  if (S.boot !== bootId) { bootId = S.boot; seen = null; }
+  if (!seen && S.ready) { seen = {}; S.rooms.forEach(r => seen[r.id] = r.msgs.length); }
+  if (seen && !document.hidden && room()) seen[cur] = room().msgs.length;
   renderSide(); renderMain(); syncScreens();
   $("allow").checked = S.allow;
 }

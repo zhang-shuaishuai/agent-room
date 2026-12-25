@@ -538,6 +538,8 @@ class Hub:
         self.waiting = {}     # agent -> {queue 每次发送所在的会话, base 已同步到第几条最终回复, got 收到几条, last 最近一条的时间}
         self.allow = False
         self.status = {}
+        self.boot = secrets.token_hex(4)     # 每次启动不同，页面靠它知道服务重启过
+        self.ready = isinstance(backend, DemoBackend)
 
     def _room(self, rid, kind, title):
         self.rooms[rid] = {"id": rid, "kind": kind, "title": title, "msgs": [], "cursor": {}, "got": {},
@@ -881,7 +883,7 @@ class Hub:
                            "relays": [{"id": x["id"], "wait": x["wait"], "next": x["order"][x["i"]:]}
                                       for x in r["relays"] if x["i"] < len(x["order"])]}
                           for r in self.rooms.values() if r["kind"] == "group" or r["id"][3:] in live],
-                "allow": self.allow, "max_hops": MAX_HOPS, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
+                "allow": self.allow, "max_hops": MAX_HOPS, "boot": self.boot, "ready": self.ready, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
                 "home": os.path.join(HOME, "myprojects") if os.path.isdir(os.path.join(HOME, "myprojects")) else HOME,
             }
 
@@ -958,7 +960,7 @@ def serve(room, port, token, open_browser):
             note("登录成功", ip)
             body = b'{"ok": true}'
             self.send_response(200)
-            self.send_header("Set-Cookie", "ar=%s; Max-Age=2592000; Path=/; HttpOnly; SameSite=Strict" % sid)
+            self.send_header("Set-Cookie", "ar=%s; Max-Age=2592000; Path=/; HttpOnly; SameSite=Lax" % sid)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -1002,8 +1004,10 @@ def serve(room, port, token, open_browser):
 
         def do_POST(self):
             who = self._who()
-            if who == "login" and self.path == "/login":
+            if who in ("login", "remote") and self.path == "/login":
                 return self._login()
+            if who is None:
+                note("拒绝访问", self.client_address[0], self.path)
             if who not in ("local", "remote") or self.headers.get("X-Room-Token") != token:
                 return self._json({"error": "forbidden"}, 403)
             n = int(self.headers.get("Content-Length") or 0)
@@ -1074,6 +1078,7 @@ def serve(room, port, token, open_browser):
             room.restore()      # 页面先能打开，聊天记录随后出现
         except Exception as e:
             print("restore error:", e, file=sys.stderr)
+        room.ready = True
         while True:
             try:
                 room.tick()
