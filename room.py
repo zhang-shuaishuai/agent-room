@@ -631,6 +631,17 @@ def serve(room, port, token, open_browser):
                 self.wfile.write(html)
             elif self.path == "/api/state":
                 self._json(room.state())
+            elif self.path.startswith("/upload/"):     # 页面里点开看粘贴过的图片
+                m = re.fullmatch(r"/upload/([0-9a-f]{12})/([0-9a-f-]+\.(png|jpg|gif|webp))", self.path)
+                f = os.path.join(UPLOADS, m.group(1), m.group(2)) if m else ""
+                if not m or not os.path.isfile(f):
+                    return self._json({"error": "not found"}, 404)
+                data = open(f, "rb").read()
+                self.send_response(200)
+                self.send_header("Content-Type", {v: k for k, v in IMAGE_EXT.items()}[m.group(3)])
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
             else:
                 self._json({"error": "not found"}, 404)
 
