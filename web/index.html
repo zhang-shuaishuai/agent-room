@@ -6,214 +6,308 @@
 <title>agent-room</title>
 <style>
   :root {
-    --bg: #f6f5f2; --panel: #ffffff; --line: #e4e1da; --ink: #1f1e1b; --dim: #77736a;
-    --accent: #3b5bdb; --accent-soft: #e8ecfb; --user: #1f1e1b;
-    --ok: #2f9e44; --busy: #e8890c; --warn: #d6336c; --off: #b5b1a8;
-    --a0: #0b7285; --a1: #9c36b5; --a2: #c2410c; --a3: #2b8a3e;
+    --bg: #ededed; --side: #f7f7f7; --panel: #ffffff; --line: #e2e2e2; --ink: #1c1c1e; --dim: #8a8a8e;
+    --mine: #95ec69; --mine-ink: #10240a; --theirs: #ffffff; --accent: #2f6feb; --hover: #ececec; --sel: #dedede;
+    --ok: #34c759; --busy: #ff9f0a; --warn: #ff375f; --off: #c7c7cc;
+    --a0: #0a84a8; --a1: #a550c8; --a2: #d9682b; --a3: #2f9e5b;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #171614; --panel: #201f1c; --line: #34322d; --ink: #eceae4; --dim: #9a958a;
-            --accent: #8da2fb; --accent-soft: #262b45; --user: #eceae4;
-            --a0: #66d9e8; --a1: #da77f2; --a2: #ffa94d; --a3: #8ce99a; }
+    :root { --bg: #111112; --side: #1b1b1d; --panel: #1f1f21; --line: #2f2f32; --ink: #ececee; --dim: #8e8e93;
+            --mine: #3eb575; --mine-ink: #06170d; --theirs: #2a2a2d; --accent: #6ea0ff; --hover: #252528; --sel: #303034; }
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
-  body { background: var(--bg); color: var(--ink); display: flex; flex-direction: column;
-         font: 14px/1.6 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; }
-  header { display: flex; align-items: center; gap: 14px; padding: 10px 18px;
-           border-bottom: 1px solid var(--line); background: var(--panel); }
-  header h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: .02em; }
-  .spacer { flex: 1; }
-  .switch { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; cursor: pointer; user-select: none; }
+  body { display: flex; background: var(--bg); color: var(--ink);
+         font: 14px/1.55 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; }
+
+  /* 左侧会话列表 */
+  aside { width: 260px; flex: none; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+  aside h1 { font-size: 15px; font-weight: 600; margin: 0; padding: 16px 16px 12px; }
+  .convs { flex: 1; overflow-y: auto; }
+  .sect { font-size: 12px; color: var(--dim); padding: 12px 16px 4px; }
+  .conv { display: flex; gap: 10px; align-items: center; padding: 10px 14px; cursor: pointer; border: 0; background: none;
+          width: 100%; text-align: left; font: inherit; color: inherit; }
+  .conv:hover { background: var(--hover); } .conv.on { background: var(--sel); }
+  .conv .txt { min-width: 0; flex: 1; }
+  .conv .name { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .conv .last { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .badge { background: var(--warn); color: #fff; border-radius: 999px; font-size: 11px; padding: 0 6px; line-height: 17px; }
+  .side-foot { border-top: 1px solid var(--line); padding: 12px 16px; font-size: 13px; }
+  .switch { display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
   .switch input { width: 16px; height: 16px; accent-color: var(--accent); }
-  nav { display: flex; gap: 2px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; }
-  nav button { border: 0; background: none; color: var(--dim); font: inherit; padding: 10px 14px; cursor: pointer;
-               border-bottom: 2px solid transparent; display: flex; align-items: center; gap: 7px; white-space: nowrap; }
-  nav button.on { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--off); flex: none; }
-  .dot.idle { background: var(--ok); } .dot.busy, .dot.waiting { background: var(--busy); animation: pulse 1.2s infinite; }
-  .dot.needs_you { background: var(--warn); }
-  @keyframes pulse { 50% { opacity: .35; } }
-  .kind { font-size: 11px; color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
-  main { flex: 1; overflow-y: auto; padding: 18px; }
-  .wrap { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
-  .hint { color: var(--dim); font-size: 13px; text-align: center; padding: 40px 0; }
-  .meta { color: var(--dim); font-size: 12px; padding: 0 2px 4px; }
-  .msg { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
-  .msg .who { font-size: 12px; font-weight: 600; margin-bottom: 2px; display: flex; gap: 8px; align-items: baseline; }
-  .msg .who .t { color: var(--dim); font-weight: 400; }
-  .msg .body { white-space: pre-wrap; word-break: break-word; }
-  .msg.user { align-self: flex-end; max-width: 82%; background: var(--accent-soft); border-color: transparent; }
-  .msg.agent { align-self: flex-start; max-width: 92%; }
-  .tool { font: 12px/1.5 ui-monospace, Menlo, monospace; color: var(--dim); padding: 2px 14px;
-          white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .at { color: var(--accent); font-weight: 600; }
-  .pend { border: 1px dashed var(--busy); border-radius: 10px; padding: 10px 14px; display: flex; align-items: center; gap: 12px; }
-  .pend span { flex: 1; }
-  .btn { border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit;
-         border-radius: 7px; padding: 4px 12px; cursor: pointer; }
+  .side-foot small { color: var(--dim); display: block; margin-top: 4px; line-height: 1.4; }
+
+  .avatar { width: 38px; height: 38px; border-radius: 8px; flex: none; display: grid; place-items: center; color: #fff;
+            font-weight: 600; font-size: 15px; position: relative; }
+  .avatar.sm { width: 34px; height: 34px; font-size: 14px; }
+  .avatar.me { background: #6b7280; }
+  .avatar.group { background: var(--accent); font-size: 17px; }
+  .avatar .dot { position: absolute; right: -3px; bottom: -3px; border: 2px solid var(--side); width: 12px; height: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--off); flex: none; display: inline-block; }
+  .dot.idle { background: var(--ok); } .dot.busy, .dot.waiting { background: var(--busy); } .dot.needs_you { background: var(--warn); }
+  .kind { font-size: 10px; font-weight: 400; color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+
+  /* 右侧聊天区 */
+  section { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .top { background: var(--side); border-bottom: 1px solid var(--line); padding: 12px 20px; }
+  .top .title { font-size: 15px; font-weight: 600; }
+  .top .sub { font-size: 12px; color: var(--dim); }
+  #main { flex: 1; overflow-y: auto; padding: 16px 20px; }
+  #list { display: flex; flex-direction: column; gap: 14px; max-width: 900px; margin: 0 auto; }
+  .line { display: flex; gap: 10px; align-items: flex-start; }
+  .line.me { flex-direction: row-reverse; }
+  .line .col { min-width: 0; max-width: min(72%, 640px); display: flex; flex-direction: column; }
+  .line.me .col { align-items: flex-end; }
+  .who { font-size: 12px; color: var(--dim); margin-bottom: 3px; }
+  .bubble { background: var(--theirs); border-radius: 8px; padding: 8px 12px; white-space: pre-wrap; word-break: break-word;
+            box-shadow: 0 1px 1px rgba(0,0,0,.04); }
+  .line.me .bubble { background: var(--mine); color: var(--mine-ink); }
+  .at { color: var(--accent); font-weight: 600; } .line.me .at { color: #0b3d91; }
+  .quote { font-size: 12px; opacity: .75; border-left: 2px solid currentColor; padding-left: 8px; margin-bottom: 6px; white-space: pre-wrap; }
+  .sys { align-self: center; font-size: 12px; color: var(--dim); text-align: center; max-width: 80%; }
+  .sys.tool { align-self: flex-start; margin-left: 48px; font-family: ui-monospace, Menlo, monospace; text-align: left;
+              white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(100% - 60px); }
+  .typing { display: inline-flex; gap: 3px; align-items: center; }
+  .typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--dim); animation: blink 1.2s infinite; }
+  .typing i:nth-child(2) { animation-delay: .2s; } .typing i:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+  .card { align-self: center; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px;
+          display: flex; gap: 12px; align-items: center; font-size: 13px; }
+  .btn { border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; border-radius: 7px; padding: 4px 12px; cursor: pointer; }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn:disabled { opacity: .5; cursor: default; }
-  .status-line { color: var(--dim); font-size: 13px; display: flex; align-items: center; gap: 8px; padding: 2px 4px; }
-  footer { border-top: 1px solid var(--line); background: var(--panel); padding: 12px 18px; }
-  .composer { max-width: 860px; margin: 0 auto; }
-  .chips { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; align-items: center; }
-  .chip { border: 1px solid var(--line); background: none; color: var(--ink); font: inherit; font-size: 13px;
-          border-radius: 999px; padding: 2px 11px; cursor: pointer; display: flex; align-items: center; gap: 6px; }
-  .chip:hover { border-color: var(--accent); }
+  .btn:disabled { opacity: .5; }
+  .empty { color: var(--dim); text-align: center; white-space: pre-line; padding: 60px 20px; font-size: 13px; }
+
+  footer { background: var(--side); border-top: 1px solid var(--line); padding: 12px 20px 14px; position: relative; }
+  .composer { max-width: 900px; margin: 0 auto; position: relative; }
   .row { display: flex; gap: 8px; align-items: flex-end; }
-  textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px;
-             font: inherit; background: var(--bg); color: var(--ink); min-height: 42px; max-height: 180px; }
+  textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; font: inherit;
+             background: var(--panel); color: var(--ink); min-height: 42px; max-height: 180px; }
   textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
-  .err { color: var(--warn); font-size: 13px; min-height: 18px; margin-top: 4px; }
+  .err { color: var(--warn); font-size: 12px; min-height: 16px; margin-top: 4px; }
+  .pop { position: absolute; bottom: calc(100% + 6px); left: 0; background: var(--panel); border: 1px solid var(--line);
+         border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.14); padding: 4px; min-width: 220px; display: none; z-index: 5; }
+  .pop.show { display: block; }
+  .pop button { display: flex; gap: 10px; align-items: center; width: 100%; border: 0; background: none; color: inherit; font: inherit;
+                padding: 6px 8px; border-radius: 7px; cursor: pointer; text-align: left; }
+  .pop button.on, .pop button:hover { background: var(--hover); }
+  .pop .st { color: var(--dim); font-size: 12px; margin-left: auto; }
 </style>
 </head>
 <body>
-<header>
+<aside>
   <h1>agent-room</h1>
-  <span class="spacer"></span>
-  <label class="switch" title="开启后，agent 在回复里 @ 另一个 agent 会自动转发">
-    <input type="checkbox" id="allow"> 允许 agent 互相 @
-  </label>
-</header>
-<nav id="tabs"></nav>
-<main id="main"><div class="wrap" id="list"></div></main>
-<footer>
-  <div class="composer">
-    <div class="chips" id="chips"></div>
-    <div class="row">
-      <textarea id="input" rows="1" placeholder="@ 一个 agent 开始对话，Enter 发送，Shift+Enter 换行"></textarea>
-      <button class="btn primary" id="send">发送</button>
-    </div>
-    <div class="err" id="err"></div>
+  <div class="convs" id="convs"></div>
+  <div class="side-foot">
+    <label class="switch"><input type="checkbox" id="allow"> 允许 agent 互相 @</label>
+    <small>关闭时，agent 想找另一个 agent 需要你点同意。</small>
   </div>
-</footer>
+</aside>
+<section>
+  <div class="top"><div class="title" id="title"></div><div class="sub" id="sub"></div></div>
+  <div id="main"><div id="list"></div></div>
+  <footer>
+    <div class="composer">
+      <div class="pop" id="pop"></div>
+      <div class="row">
+        <textarea id="input" rows="1"></textarea>
+        <button class="btn primary" id="send">发送</button>
+      </div>
+      <div class="err" id="err"></div>
+    </div>
+  </footer>
+</section>
 <script>
 const TOKEN = "__TOKEN__";
-const LABEL = { idle: "空闲", busy: "正在处理", waiting: "等待回复", needs_you: "在终端里等你确认", offline: "不在线" };
-let S = null, tab = "room", lastKey = "";
+const LABEL = { idle: "空闲", busy: "正在处理", waiting: "正在处理", needs_you: "在终端里等你确认", offline: "不在线" };
+let S = null, cur = "room", lastKey = "", popIdx = 0, popItems = [];
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-const colorOf = name => `var(--a${Math.max(0, S.agents.findIndex(a => a.name === name)) % 4})`;
+const idx = name => Math.max(0, S.agents.findIndex(a => a.name === name));
+const working = a => a.status === "busy" || a.status === "waiting";
 
 async function post(path, body) {
   const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Room-Token": TOKEN }, body: JSON.stringify(body) });
   return r.json();
 }
 
-function richText(text) {
+function avatar(name, cls, status) {
+  const a = el("div", "avatar " + (cls || ""));
+  if (name === "__me") { a.classList.add("me"); a.textContent = "我"; }
+  else if (name === "__group") { a.classList.add("group"); a.textContent = "群"; }
+  else { a.style.background = `var(--a${idx(name) % 4})`; a.textContent = name.slice(0, 1).toUpperCase(); }
+  if (status) a.append(el("span", "dot " + status));
+  return a;
+}
+
+function rich(text) {
   const frag = document.createDocumentFragment();
   const names = S.agents.map(a => a.name).sort((a, b) => b.length - a.length);
   if (!names.length) { frag.append(text); return frag; }
-  const re = new RegExp("@(" + names.map(n => n.replace(/[-]/g, "\\-")).join("|") + ")(?![\\w-])", "g");
+  const re = new RegExp("@(" + names.map(n => n.replace(/-/g, "\\-")).join("|") + ")(?![\\w-])", "g");
   let i = 0, m;
-  while ((m = re.exec(text))) {
-    frag.append(text.slice(i, m.index));
-    frag.append(el("span", "at", m[0]));
-    i = m.index + m[0].length;
-  }
+  while ((m = re.exec(text))) { frag.append(text.slice(i, m.index), el("span", "at", m[0])); i = m.index + m[0].length; }
   frag.append(text.slice(i));
   return frag;
 }
 
-function bubble(who, isUser, text, time, color) {
-  const d = el("div", "msg " + (isUser ? "user" : "agent"));
-  const w = el("div", "who");
-  const n = el("span", null, who); if (color) n.style.color = color;
-  w.append(n); if (time) w.append(el("span", "t", time));
-  const b = el("div", "body"); b.append(richText(text));
-  d.append(w, b);
-  return d;
+function line(who, mine, text, time, quote) {
+  const l = el("div", "line" + (mine ? " me" : ""));
+  const col = el("div", "col");
+  col.append(el("div", "who", (mine ? "我" : who) + (time ? "  " + time : "")));
+  const b = el("div", "bubble");
+  if (quote) b.append(el("div", "quote", quote));
+  b.append(rich(text));
+  col.append(b);
+  l.append(avatar(mine ? "__me" : who, "sm"), col);
+  return l;
 }
 
-function renderTabs() {
-  const nav = $("tabs"); nav.replaceChildren();
-  const mk = (id, label, agent) => {
-    const b = el("button", tab === id ? "on" : "");
-    if (agent) { b.append(el("span", "dot " + agent.status)); }
-    b.append(label);
-    if (agent) b.append(el("span", "kind", agent.kind));
-    b.onclick = () => { tab = id; lastKey = ""; render(); };
-    nav.append(b);
-  };
-  mk("room", "房间");
-  S.agents.forEach(a => mk(a.name, a.name, a));
+function typing(name) {
+  const l = el("div", "line"), col = el("div", "col"), b = el("div", "bubble"), t = el("span", "typing");
+  t.append(el("i"), el("i"), el("i")); b.append(t);
+  col.append(el("div", "who", name), b); l.append(avatar(name, "sm"), col);
+  return l;
 }
 
-function renderChips() {
-  const c = $("chips"); c.replaceChildren();
-  S.agents.forEach(a => {
-    const b = el("button", "chip");
-    b.append(el("span", "dot " + a.status), "@" + a.name);
-    b.title = LABEL[a.status] || a.status;
-    b.onclick = () => { const i = $("input"); i.value = (i.value && !/\s$/.test(i.value) ? i.value + " " : i.value) + "@" + a.name + " "; i.focus(); };
+/* agent 视角里，把房间转来的输入拆成「附带的房间内容」和「真正对它说的话」 */
+function splitInput(text) {
+  const m = text.match(/^【房间里你还没看过的内容，仅供参考】\n([\s\S]*?)\n\n(【[\s\S]*)$/);
+  const body = m ? m[2] : text, quote = m ? "它同时看到了房间里的新内容：\n" + m[1] : "";
+  const h = body.match(/^【(.+?)】\n([\s\S]*)$/);
+  if (!h) return { from: "终端里的直接输入", text: body, quote, mine: true };
+  if (h[1] === "用户对你说") return { from: "我", text: h[2], quote, mine: true };
+  const a = h[1].match(/^(.+?) 在房间里 @ 了你/);
+  return { from: a ? a[1] : h[1], text: h[2], quote, mine: !a };
+}
+
+function renderSide() {
+  const c = $("convs"); c.replaceChildren();
+  const item = (id, av, name, last, extra) => {
+    const b = el("button", "conv" + (cur === id ? " on" : ""));
+    const t = el("div", "txt"), n = el("div", "name", name);
+    (extra || []).forEach(x => n.append(x));
+    t.append(n, el("div", "last", last));
+    b.append(av, t);
+    b.onclick = () => { cur = id; lastKey = ""; $("err").textContent = ""; render(); $("input").focus(); };
     c.append(b);
+  };
+  const lastRoom = S.room[S.room.length - 1];
+  const extra = S.pending.length ? [el("span", "badge", String(S.pending.length))] : [];
+  c.append(el("div", "sect", "群聊"));
+  item("room", avatar("__group"), "全员群聊", lastRoom ? (lastRoom.from === "user" ? "我" : lastRoom.from) + "：" + lastRoom.text : "我和 " + S.agents.length + " 个 agent", extra);
+  c.append(el("div", "sect", "agent（点开看它的视角）"));
+  S.agents.forEach(a => {
+    const ev = (S.views[a.name] || []).filter(e => e.role !== "tool");
+    const last = working(a) ? "正在处理…" : a.status === "needs_you" ? "在终端里等你确认" : ev.length ? ev[ev.length - 1].text : "还没有对话";
+    item(a.name, avatar(a.name, "", a.status), a.name, last, [el("span", "kind", a.kind)]);
   });
+  if (!S.agents.length) c.append(el("div", "empty", "还没有 agent"));
 }
 
-function renderList() {
+function renderMain() {
   const list = $("list"), main = $("main");
-  const key = JSON.stringify(tab === "room" ? [S.room.length, S.pending, S.agents.map(a => a.status)] : [tab, (S.views[tab] || []).length, S.agents.map(a => a.status)]);
+  const key = JSON.stringify([cur, S.room.length, S.pending, S.agents.map(a => a.status), cur === "room" ? 0 : (S.views[cur] || []).length]);
   if (key === lastKey) return;
   lastKey = key;
   const stick = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
   list.replaceChildren();
-  if (tab === "room") {
-    if (!S.agents.length) list.append(el("div", "hint", "还没有 agent。用 python3 room.py add <名字> <claude|codex> 启动一个。"));
-    else if (!S.room.length) list.append(el("div", "hint", "@ 一个 agent 开始对话。被 @ 的 agent 会顺带看到房间里它没看过的内容。"));
-    S.room.forEach(m => {
-      const isUser = m.from === "user";
-      list.append(bubble(isUser ? "你" : m.from, isUser, m.text, m.ts, isUser ? null : colorOf(m.from)));
-    });
-    S.agents.filter(a => a.status === "waiting" || a.status === "busy" || a.status === "needs_you").forEach(a => {
-      const s = el("div", "status-line"); s.append(el("span", "dot " + a.status), a.name + " " + LABEL[a.status]); list.append(s);
-    });
+  if (cur === "room") {
+    $("title").textContent = "全员群聊（" + (S.agents.length + 1) + "）";
+    $("sub").textContent = "成员：我、" + S.agents.map(a => a.name).join("、") + "。被 @ 的 agent 才会说话，并顺带看到它没看过的群消息。";
+    $("input").placeholder = "输入 @ 选择要对话的 agent，Enter 发送，Shift+Enter 换行";
+    if (!S.room.length) list.append(el("div", "empty", "这里是你和所有 agent 的群聊。\n输入 @ 选一个 agent 开始。"));
+    S.room.forEach(m => list.append(line(m.from, m.from === "user", m.text, m.ts)));
+    S.agents.filter(working).forEach(a => list.append(typing(a.name)));
+    S.agents.filter(a => a.status === "needs_you").forEach(a => list.append(el("div", "sys", a.name + " 在终端里等你确认，执行 tmux attach -t " + a.tmux + " 进去处理")));
     S.pending.forEach(p => {
-      const d = el("div", "pend");
-      d.append(el("span", null, p.from + " 想让 " + p.to + " 参与，是否转发？"));
-      const y = el("button", "btn primary", "转发"), n = el("button", "btn", "忽略");
+      const d = el("div", "card");
+      d.append(el("span", null, p.from + " 想让 " + p.to + " 参与，是否转给它？"));
+      const y = el("button", "btn primary", "转给它"), n = el("button", "btn", "忽略");
       y.onclick = () => post("/api/decide", { id: p.id, ok: true }).then(refresh);
       n.onclick = () => post("/api/decide", { id: p.id, ok: false }).then(refresh);
       d.append(y, n); list.append(d);
     });
   } else {
-    const a = S.agents.find(x => x.name === tab);
-    if (a) list.append(el("div", "meta", `${a.kind} · ${a.cwd} · ${LABEL[a.status] || a.status} · 进入终端：tmux attach -t ${a.tmux}`));
-    const ev = S.views[tab] || [];
-    if (!ev.length) list.append(el("div", "hint", "这个 agent 还没有对话记录。"));
+    const a = S.agents.find(x => x.name === cur);
+    $("title").textContent = cur + " 的视角";
+    $("sub").textContent = a ? `${a.kind} · ${a.cwd} · ${LABEL[a.status] || a.status} · 进入它的终端：tmux attach -t ${a.tmux}` : "";
+    $("input").placeholder = "直接对 " + cur + " 说话（消息也会出现在群聊里），Enter 发送";
+    const ev = S.views[cur] || [];
+    if (!ev.length) list.append(el("div", "empty", "这个 agent 还没有对话记录。"));
     ev.forEach(e => {
-      if (e.role === "tool") list.append(el("div", "tool", "⚙ " + e.text));
-      else list.append(bubble(e.role === "user" ? "输入" : tab, e.role === "user", e.text, "", e.role === "user" ? null : colorOf(tab)));
+      if (e.role === "tool") list.append(el("div", "sys tool", "⚙ " + e.text));
+      else if (e.role === "assistant") list.append(line(cur, false, e.text));
+      else {
+        const p = splitInput(e.text);
+        if (p.mine) { const l = line("我", true, p.text, "", p.quote); if (p.from !== "我") l.querySelector(".who").textContent = p.from; list.append(l); }
+        else list.append(line(p.from, false, p.text, "", p.quote));
+      }
     });
+    if (a && working(a)) list.append(typing(cur));
   }
   if (stick) main.scrollTop = main.scrollHeight;
 }
 
 function render() {
   if (!S) return;
-  if (tab !== "room" && !S.agents.some(a => a.name === tab)) tab = "room";
-  renderTabs(); renderChips(); renderList();
+  if (cur !== "room" && !S.agents.some(a => a.name === cur)) cur = "room";
+  renderSide(); renderMain();
   $("allow").checked = S.allow;
 }
 
-async function refresh() {
-  try { S = await (await fetch("/api/state")).json(); render(); } catch (e) {}
+async function refresh() { try { S = await (await fetch("/api/state")).json(); render(); } catch (e) {} }
+
+/* @ 选人弹层 */
+function atQuery() {
+  const i = $("input"), before = i.value.slice(0, i.selectionStart), m = before.match(/@([\w-]*)$/);
+  return m ? { q: m[1], start: before.length - m[0].length } : null;
+}
+function updatePop() {
+  const pop = $("pop"), at = S && cur === "room" ? atQuery() : null;
+  popItems = at ? S.agents.filter(a => a.name.toLowerCase().startsWith(at.q.toLowerCase())) : [];
+  if (!popItems.length) { pop.classList.remove("show"); return; }
+  popIdx = Math.min(popIdx, popItems.length - 1);
+  pop.replaceChildren();
+  popItems.forEach((a, k) => {
+    const b = el("button", k === popIdx ? "on" : "");
+    b.append(avatar(a.name, "sm"), el("span", null, a.name), el("span", "st", LABEL[a.status] || ""));
+    b.onmousedown = e => { e.preventDefault(); pick(a.name); };
+    pop.append(b);
+  });
+  pop.classList.add("show");
+}
+function pick(name) {
+  const i = $("input"), at = atQuery(); if (!at) return;
+  const end = i.selectionStart;
+  i.value = i.value.slice(0, at.start) + "@" + name + " " + i.value.slice(end);
+  i.selectionStart = i.selectionEnd = at.start + name.length + 2;
+  popIdx = 0; updatePop(); i.focus();
 }
 
 async function send() {
-  const i = $("input"), text = i.value.trim();
+  const i = $("input"); let text = i.value.trim();
   if (!text) return;
+  if (cur !== "room" && !new RegExp("@" + cur.replace(/-/g, "\\-") + "(?![\\w-])").test(text)) text = "@" + cur + " " + text;
   $("send").disabled = true;
   const r = await post("/api/send", { text });
   $("send").disabled = false;
   $("err").textContent = r.error || "";
-  if (!r.error) { i.value = ""; i.style.height = ""; tab = "room"; lastKey = ""; }
+  if (!r.error) { i.value = ""; i.style.height = ""; lastKey = ""; }
   refresh();
 }
 
 $("send").onclick = send;
-$("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
-$("input").addEventListener("input", e => { e.target.style.height = ""; e.target.style.height = Math.min(180, e.target.scrollHeight) + "px"; });
+$("input").addEventListener("keydown", e => {
+  if ($("pop").classList.contains("show")) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); popIdx = (popIdx + (e.key === "ArrowDown" ? 1 : -1) + popItems.length) % popItems.length; updatePop(); return; }
+    if ((e.key === "Enter" || e.key === "Tab") && !e.isComposing) { e.preventDefault(); pick(popItems[popIdx].name); return; }
+    if (e.key === "Escape") { $("pop").classList.remove("show"); return; }
+  }
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+});
+$("input").addEventListener("input", e => { e.target.style.height = ""; e.target.style.height = Math.min(180, e.target.scrollHeight) + "px"; popIdx = 0; updatePop(); });
+$("input").addEventListener("blur", () => $("pop").classList.remove("show"));
 $("allow").onchange = e => post("/api/allow", { allow: e.target.checked });
 refresh(); setInterval(refresh, 1200);
 </script>
