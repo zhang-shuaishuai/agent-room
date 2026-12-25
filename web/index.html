@@ -174,8 +174,8 @@
     <label><input type="radio" name="kind" value="claude" checked>Claude Code</label>
     <label><input type="radio" name="kind" value="codex">Codex</label>
   </div>
-  <label class="f" for="nm">名字（@ 它时用，字母或数字）</label>
-  <input type="text" id="nm" placeholder="例如 a" maxlength="24" autocomplete="off">
+  <label class="f" for="nm">名字（@ 它时用，可以用中文，不能有空格和标点）</label>
+  <input type="text" id="nm" placeholder="例如 评测" maxlength="24" autocomplete="off">
   <label class="f" for="cwd">工作目录</label>
   <input type="text" id="cwd" autocomplete="off">
   <div class="err" id="errAgent"></div>
@@ -266,7 +266,7 @@ function rich(text) {
   const frag = document.createDocumentFragment();
   const names = S.agents.map(a => a.name).sort((a, b) => b.length - a.length);
   if (!names.length) { frag.append(text); return frag; }
-  const re = new RegExp("@(" + names.map(n => n.replace(/-/g, "\\-")).join("|") + ")(?![\\w-])", "g");
+  const re = new RegExp("@(" + names.map(n => n.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&")).join("|") + ")(?![A-Za-z0-9_-])", "g");
   let i = 0, m;
   while ((m = re.exec(text))) { frag.append(text.slice(i, m.index), el("span", "at", m[0])); i = m.index + m[0].length; }
   frag.append(text.slice(i));
@@ -415,7 +415,7 @@ async function refresh() { try { S = await (await fetch("/api/state")).json(); r
 
 /* @ 选人弹层（只在群聊里出现） */
 function atQuery() {
-  const i = $("input"), before = i.value.slice(0, i.selectionStart), m = before.match(/@([\w-]*)$/);
+  const i = $("input"), before = i.value.slice(0, i.selectionStart), m = before.match(/@([^\s@]*)$/);
   return m ? { q: m[1], start: before.length - m[0].length } : null;
 }
 function updatePop() {

@@ -7,7 +7,7 @@
   python3 room.py                                         启动页面服务
   python3 room.py --demo                                  用演示数据启动页面
 """
-import argparse, glob, json, os, re, secrets, shutil, subprocess, sys, threading, time, uuid, webbrowser
+import argparse, glob, json, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, uuid, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOME = os.path.expanduser("~")
@@ -16,6 +16,17 @@ REGISTRY = os.path.join(CONF, "agents.json")
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "index.html")
 MAX_HOPS = 4          # agent 互相 @ 的连续自动转发上限
 CLIP = 4000           # 单条消息带给 agent 的最大字数
+NAME_RE = re.compile(r"[\w-]{1,24}")   # 中文、字母、数字、下划线、短横线
+NAME_HINT = "名字可以用中文、字母、数字、下划线、短横线，不能有空格和标点，最长 24 个字"
+
+
+def mentions(text, names, skip=None):
+    """找出 text 里 @ 到的名字。名字互为前缀时取最长的；英文名后面不能紧跟字母数字。"""
+    names = sorted((n for n in names if n != skip), key=len, reverse=True)
+    if not names:
+        return []
+    found = re.findall(r"@(%s)(?![A-Za-z0-9_-])" % "|".join(map(re.escape, names)), text)
+    return [n for n in names if n in found]
 
 
 def sh(*args, data=None):
@@ -251,7 +262,7 @@ class TmuxBackend:
         if a.get("tty"):
             return "它是接入的会话，页面没法重启。在终端里重新打开后再 join 一次"
         if a["kind"] == "claude":
-            cmd = ("claude --resume %s -n %s" if self._transcript(a) else "claude --session-id %s -n %s") % (a["session_id"], a["name"])
+            cmd = ("claude --resume %s -n %s" if self._transcript(a) else "claude --session-id %s -n %s") % (a["session_id"], shlex.quote(a["name"]))
         else:
             p = self._transcript(a)
             m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", p or "")
@@ -300,7 +311,7 @@ return "none"
             time.sleep(0.6)
             tab(a["tty"], "enter")          # 这个接口自带的换行不会提交，要单独送一个回车符
             return ok
-        buf = "room-" + a["name"]
+        buf = a["tmux"] + "-buf"
         sh("tmux", "load-buffer", "-b", buf, "-", data=text)
         code, _ = sh("tmux", "paste-buffer", "-p", "-d", "-b", buf, "-t", a["tmux"])
         time.sleep(0.4)
@@ -435,7 +446,7 @@ class Hub:
                 room, to = self._dm(rid[3:]), [rid[3:]]
             elif rid in self.rooms:
                 room = self.rooms[rid]
-                to = [n for n in agents if re.search(r"@%s(?![\w-])" % re.escape(n), text)]
+                to = mentions(text, agents)
                 if not to:
                     return "请用 @名字 指定要对话的 agent"
             else:
@@ -522,11 +533,10 @@ class Hub:
                     continue
                 reply, room = finals[-1], self.rooms[rid]
                 del self.waiting[n]
-                mentions = [x for x in names if x != n and re.search(r"@%s(?![\w-])" % re.escape(x), reply)] \
-                    if room["kind"] == "group" else []
-                mid = self._post(room, n, mentions, reply)["id"]
+                ats = mentions(reply, names, skip=n) if room["kind"] == "group" else []
+                mid = self._post(room, n, ats, reply)["id"]
                 room["cursor"][n] = len(room["msgs"])
-                for t in mentions:
+                for t in ats:
                     auto = self.allow and room["hops"] < MAX_HOPS and self._forward(room, n, t, reply, mid)
                     if auto:
                         room["hops"] += 1
@@ -604,8 +614,8 @@ def serve(room, port, token, open_browser):
             elif self.path == "/api/add":
                 name, kind = str(d.get("name", "")).strip(), d.get("kind")
                 cwd = os.path.abspath(os.path.expanduser(str(d.get("cwd") or "~").strip()))
-                if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", name):
-                    err = "名字只能用字母、数字、下划线、短横线，最长 24 位"
+                if not NAME_RE.fullmatch(name):
+                    err = NAME_HINT
                 elif kind not in ("claude", "codex"):
                     err = "类型只能是 claude 或 codex"
                 elif not os.path.isdir(cwd):
@@ -651,10 +661,11 @@ def serve(room, port, token, open_browser):
 
 def add_agent(name, kind, cwd):
     """在 tmux 里启动一个 agent 并登记。成功返回 None，失败返回原因。"""
-    tm, sid = "room-" + name, str(uuid.uuid4())
-    if sh("tmux", "has-session", "-t", "=" + tm)[0] == 0 or any(a["name"] == name and a.get("tty") for a in load_registry()):
+    # 后台会话用内部编号命名，名字只用于显示和 @
+    tm, sid = "room-" + secrets.token_hex(4), str(uuid.uuid4())
+    if any(a["name"] == name for a in load_registry()):
         return "已有同名 agent"
-    cmd = "claude --session-id %s -n %s" % (sid, name) if kind == "claude" else "codex"
+    cmd = "claude --session-id %s -n %s" % (sid, shlex.quote(name)) if kind == "claude" else "codex"
     code, _ = sh("tmux", "new-session", "-d", "-s", tm, "-x", "200", "-y", "50", "-c", cwd, cmd)
     if code != 0:
         return "tmux 会话创建失败"
@@ -665,19 +676,20 @@ def add_agent(name, kind, cwd):
 
 
 def cmd_add(name, kind, cwd):
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", name):
-        sys.exit("名字只能用字母、数字、下划线、短横线")
+    if not NAME_RE.fullmatch(name):
+        sys.exit(NAME_HINT)
     cwd = os.path.abspath(os.path.expanduser(cwd))
     err = add_agent(name, kind, cwd)
     if err:
         sys.exit(err)
-    print("已启动 %s（%s）。进入它的终端：tmux attach -t room-%s" % (name, kind, name))
+    tm = next(a["tmux"] for a in load_registry() if a["name"] == name)
+    print("已启动 %s（%s）。进入它的终端：tmux attach -t %s" % (name, kind, tm))
 
 
 def cmd_join(name, kind):
     """在一个正在跑的 Claude Code / Codex 会话里执行（! python3 room.py join 名字），把它接进来。"""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", name):
-        sys.exit("名字只能用字母、数字、下划线、短横线")
+    if not NAME_RE.fullmatch(name):
+        sys.exit(NAME_HINT)
     tty, pid = None, os.getpid()
     for _ in range(12):                      # 顺着父进程往上找终端和 CLI 类型
         _, out = sh("ps", "-o", "ppid=,tty=,command=", "-p", str(pid))

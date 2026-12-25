@@ -13,7 +13,7 @@ agent-room --demo     # 用演示数据看界面，不启动真实 agent
 
 ## 把 agent 加进来
 
-- 新建：页面「单聊」旁的 +，或 `agent-room add <名字> <claude|codex> --dir <目录>`。它跑在后台 tmux 会话 `room-<名字>` 里。
+- 新建：页面「单聊」旁的 +，或 `agent-room add <名字> <claude|codex> --dir <目录>`。它跑在后台 tmux 会话里，会话名是内部编号。名字可以用中文，不能有空格和标点。
 - 接入正在跑的会话：在那个会话的输入框里输入 `! agent-room join <名字>`。只支持系统自带的终端。
 
 ## 对话
