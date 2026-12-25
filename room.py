@@ -686,7 +686,7 @@ def cmd_add(name, kind, cwd):
     print("已启动 %s（%s）。进入它的终端：tmux attach -t %s" % (name, kind, tm))
 
 
-def cmd_join(name, kind):
+def cmd_join(name, kind, want_tty=None):
     """在一个正在跑的 Claude Code / Codex 会话里执行（! python3 room.py join 名字），把它接进来。"""
     if not NAME_RE.fullmatch(name):
         sys.exit(NAME_HINT)
@@ -709,10 +709,40 @@ def cmd_join(name, kind):
         pid = int(ppid)
         if pid <= 1:
             break
-    if not tty:
-        sys.exit("找不到所在的终端。请在系统自带终端里运行的会话中执行")
     if not kind:
         sys.exit("认不出是 Claude Code 还是 Codex，请加 --kind claude 或 --kind codex")
+    resume_id = None
+    if want_tty:
+        tty = "/dev/" + want_tty.replace("/dev/", "")
+    if not tty or want_tty:
+        # Codex 的命令由后台服务进程执行，顺着父进程找不到终端，改成按进程列表找它的界面进程
+        taken = {a.get("tty") for a in load_registry()}
+        found = []
+        _, out = sh("ps", "-axo", "pid=,tty=,command=")
+        for line in out.splitlines():
+            parts = line.split(None, 2)
+            if len(parts) < 3 or not parts[1].startswith("ttys"):
+                continue
+            argv = parts[2].split()
+            if os.path.basename(argv[0]) != kind or "app-server" in argv:
+                continue
+            _, w = sh("lsof", "-a", "-d", "cwd", "-Fn", "-p", parts[0])
+            pcwd = next((x[1:] for x in w.splitlines() if x.startswith("n")), "")
+            found.append({"tty": "/dev/" + parts[1], "cwd": pcwd, "argv": argv})
+        if want_tty:
+            found = [f for f in found if f["tty"] == tty]
+        else:
+            found = [f for f in found if f["tty"] not in taken]
+            same = [f for f in found if f["cwd"] == os.getcwd()]
+            found = same or found
+        if len(found) > 1:
+            lines = ["  --tty %s    目录 %s    %s" % (f["tty"][5:], f["cwd"], " ".join(f["argv"])[:60]) for f in found]
+            sys.exit("找到多个 %s 会话，分不清是哪一个。请在命令后面加上对应的 --tty：\n%s" % (kind, "\n".join(lines)))
+        if not found:
+            sys.exit("找不到所在的终端。请在系统自带终端里运行的会话中执行")
+        tty = found[0]["tty"]
+        m = re.search(r"\bresume ([0-9a-f]{8}-[0-9a-f-]{27})", " ".join(found[0]["argv"]))
+        resume_id = m.group(1) if m else None
     if tab(tty, "read") is None:
         sys.exit("这个会话不在系统自带的终端里（或终端没有授权脚本控制），暂不支持")
     cwd = os.getcwd()
@@ -720,9 +750,11 @@ def cmd_join(name, kind):
         sid = os.environ.get("CLAUDE_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID")
         files = glob.glob(os.path.join(HOME, ".claude", "projects", "*", (sid or "*") + ".jsonl"))
     else:
-        files = [f for f in glob.glob(os.path.join(HOME, ".codex", "sessions", "*", "*", "*", "rollout-*.jsonl"))
-                 if time.time() - os.path.getmtime(f) < 3600]
-        files = [f for f in files if not json.loads(open(f).readline()).get("payload", {}).get("parent_thread_id")]
+        every = glob.glob(os.path.join(HOME, ".codex", "sessions", "*", "*", "*", "rollout-*.jsonl"))
+        files = [f for f in every if resume_id and f.endswith(resume_id + ".jsonl")]
+        if not files:
+            files = [f for f in every if time.time() - os.path.getmtime(f) < 3600]
+            files = [f for f in files if not json.loads(open(f).readline()).get("payload", {}).get("parent_thread_id")]
     if not files:
         sys.exit("找不到这个会话的记录文件")
     transcript = max(files, key=os.path.getmtime)   # 刚执行了这条命令，当前会话的记录是最新的
@@ -745,11 +777,12 @@ def main():
     j = sub.add_parser("join", help="在已有会话里执行，把这个会话接进来")
     j.add_argument("name")
     j.add_argument("--kind", choices=["claude", "codex"])
+    j.add_argument("--tty", help="有多个同类会话时，指定是哪个终端，例如 ttys003")
     args = ap.parse_args()
     if args.cmd == "add":
         return cmd_add(args.name, args.kind, args.dir)
     if args.cmd == "join":
-        return cmd_join(args.name, args.kind)
+        return cmd_join(args.name, args.kind, args.tty)
     room = Hub(DemoBackend() if args.demo else TmuxBackend())
     serve(room, args.port, load_token(), not args.no_open)
 
