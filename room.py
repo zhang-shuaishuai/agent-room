@@ -376,6 +376,10 @@ class Hub:
             busy = [n for n in to if n in self.waiting]
             if busy:
                 return "、".join(busy) + " 还在处理上一条消息，等它回复后再发"
+            # 终端停在选择或确认上时，送进去的回车会被当成"选第一项"，所以必须拦住
+            stuck = [n for n in to if self.b.status(agents[n]) == "needs_you"]
+            if stuck:
+                return "、".join(stuck) + " 在终端里等你确认，先去它的终端处理完再发"
             room["hops"] = 0
             mid = self._post(room, "user", to if room["kind"] == "group" else [], text)["id"]
             for n in to:
@@ -385,6 +389,8 @@ class Hub:
     def _forward(self, room, frm, to, text, mid):
         agents = {a["name"]: a for a in self.b.agents()}
         if to not in agents or not agents[to]["alive"] or to in self.waiting:
+            return False
+        if self.b.status(agents[to]) == "needs_you":
             return False
         return self._deliver(room, agents[to], "【%s 在群聊里 @ 了你，请直接回复】\n%s" % (frm, text[:CLIP]), mid)
 
@@ -423,7 +429,7 @@ class Hub:
                     room["pending"].remove(p)
                     room["hops"] += 1
                 else:
-                    return "%s 还在处理上一条消息或不在线" % p["to"]
+                    return "%s 还在处理上一条消息、在等你确认，或不在线" % p["to"]
             return None
 
     def tick(self):
