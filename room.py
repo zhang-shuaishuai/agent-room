@@ -433,11 +433,17 @@ class Hub:
             parts.append("")
         parts.append(lead)
         _, finals = self.b.read(agent)
-        ok = self.b.send(agent, "\n".join(parts))
         room["cursor"][name] = len(room["msgs"])
-        if ok:
-            self.waiting[name] = (room["id"], len(finals))
-        return ok
+        self.waiting[name] = (room["id"], len(finals))
+
+        def push(text="\n".join(parts)):      # 送进终端要一两秒，放到后台，页面不用等
+            if self.b.send(agent, text):
+                return
+            with self.lock:
+                self.waiting.pop(name, None)
+                self._post(room, "system", [], "消息没有送达 %s 的终端" % name)
+        threading.Thread(target=push, daemon=True).start()
+        return True
 
     def user_send(self, rid, text):
         with self.lock:
