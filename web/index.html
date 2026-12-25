@@ -466,6 +466,16 @@ function renderHome(list, top) {
   $("main").scrollTop = 0;
 }
 
+/* 屏幕内容单独更新，不重画整个卡片。屏幕上常有每秒在变的计时，
+   如果每次都重画，按钮会在你按下和抬起之间被换掉，点击就丢了。 */
+function syncScreens() {
+  document.querySelectorAll(".ask").forEach(d => {
+    const a = agent(d.dataset.name), pre = d.querySelector(".screen");
+    const text = a && a.screen ? a.screen.split("\n").slice(-16).join("\n") : "";
+    if (pre && pre.textContent !== text) pre.textContent = text;
+  });
+}
+
 function backBtn() {       // 只在手机上显示：从会话回到列表
   const b = el("button", "back", "‹"); b.setAttribute("aria-label", "返回"); b.onclick = () => { cur = ""; lastKey = ""; render(); };
   return b;
@@ -492,7 +502,7 @@ function renderMain() {
   const r = room(), list = $("list"), main = $("main"), top = $("top");
   $("input").disabled = $("send").disabled = !r;
   if (!r) { renderHome(list, top); return; }
-  const key = JSON.stringify([cur, r.msgs.length, r.pending, r.members, r.relays, S.agents.map(a => [a.name, a.status, a.ins, a.screen])]);
+  const key = JSON.stringify([cur, r.msgs.length, r.pending, r.members, r.relays, S.agents.map(a => [a.name, a.status, a.ins])]);
   if (key === lastKey) return;
   lastKey = key;
   const stick = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
@@ -537,15 +547,14 @@ function renderMain() {
   here.filter(a => a.status === "busy").forEach(a => list.append(typing(a.name)));
   const need = r.kind === "group" ? S.agents.filter(a => a.status === "needs_you" && (a.ins.includes(cur) || r.members.includes(a.name))) : S.agents.filter(a => a.status === "needs_you" && a.name === r.title);
   need.forEach(a => {
-    const d = el("div", "ask");
+    const d = el("div", "ask"); d.dataset.name = a.name;
     const h = el("div", "askhead"); h.append(el("span", "dot needs_you"), a.name + " 在终端里等你选择");
-    d.append(h);
-    if (a.screen) d.append(el("pre", "screen", a.screen.split("\n").slice(-16).join("\n")));
+    d.append(h, el("pre", "screen"));
     const row = el("div", "keys");
     if (a.keys) {
       [["↑", "up"], ["↓", "down"], ["回车", "enter"], ["取消", "esc"]].forEach(([label, key]) => {
         const b = el("button", "btn" + (key === "enter" ? " primary" : ""), label);
-        b.onclick = async () => { const x = await post("/api/key", { name: a.name, key }); $("err").textContent = x.error || ""; lastKey = ""; refresh(); };
+        b.onclick = async () => { const x = await post("/api/key", { name: a.name, key }); $("err").textContent = x.error || ""; refresh(); };
         row.append(b);
       });
       row.append(el("span", "tip", "行首的 ❯ 是当前选中的项"));
@@ -579,7 +588,7 @@ function render() {
   document.body.classList.toggle("athome", !cur);
   if (!seen) { seen = {}; S.rooms.forEach(r => seen[r.id] = r.msgs.length); }
   if (!document.hidden && room()) seen[cur] = room().msgs.length;
-  renderSide(); renderMain();
+  renderSide(); renderMain(); syncScreens();
   $("allow").checked = S.allow;
 }
 
