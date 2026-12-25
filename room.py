@@ -7,7 +7,7 @@
   python3 room.py                                         启动页面服务
   python3 room.py --demo                                  用演示数据启动页面
 """
-import argparse, glob, json, os, re, secrets, subprocess, sys, threading, time, uuid, webbrowser
+import argparse, glob, json, os, re, secrets, shutil, subprocess, sys, threading, time, uuid, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOME = os.path.expanduser("~")
@@ -553,7 +553,7 @@ class Hub:
                 "rooms": [{"id": r["id"], "kind": r["kind"], "title": r["title"], "msgs": r["msgs"][-300:],
                            "pending": r["pending"], "members": list(r["cursor"])}
                           for r in self.rooms.values() if r["kind"] == "group" or r["id"][3:] in live],
-                "allow": self.allow, "max_hops": MAX_HOPS, "script": os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
+                "allow": self.allow, "max_hops": MAX_HOPS, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
                 "home": os.path.join(HOME, "myprojects") if os.path.isdir(os.path.join(HOME, "myprojects")) else HOME,
             }
 
