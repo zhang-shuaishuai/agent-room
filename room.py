@@ -154,11 +154,18 @@ class TmuxBackend:
             return "offline"
         _, pane = sh("tmux", "capture-pane", "-p", "-t", a["tmux"])
         tail = "\n".join(pane.strip().splitlines()[-15:])
-        if re.search(r"^\s*[❯>›]?\s*1\.\s+(Yes|是)", tail, re.M):
+        if re.search(r"^\s*[❯>›]?\s*1\.\s+(Yes|是)", tail, re.M) or "Trust this folder" in tail:
             return "needs_you"
         if re.search(r"esc to interrupt", tail, re.I):
             return "busy"
         return "idle"
+
+    def add(self, name, kind, cwd):
+        return add_agent(name, kind, cwd)
+
+    def open_terminal(self, a):
+        script = 'tell application "Terminal"\nactivate\ndo script "tmux attach -t %s"\nend tell' % a["tmux"]
+        return sh("osascript", "-e", script)[0] == 0
 
     def send(self, a, text):
         buf = "room-" + a["name"]
@@ -192,6 +199,15 @@ class DemoBackend:
         return [{"name": n, "kind": d["kind"], "cwd": d["cwd"], "tmux": "room-" + n, "alive": True}
                 for n, d in self.data.items()]
 
+    def add(self, name, kind, cwd):
+        if name in self.data:
+            return "已有同名 agent"
+        self.data[name] = {"kind": kind, "cwd": cwd, "events": [], "finals": []}
+        return None
+
+    def open_terminal(self, a):
+        return False
+
     def read(self, a):
         d = self.data[a["name"]]
         return d["events"], d["finals"]
@@ -203,12 +219,12 @@ class DemoBackend:
         d, n = self.data[a["name"]], a["name"]
         d["events"].append({"role": "user", "text": text, "ts": ""})
         self.busy[n] = True
-        other = [x for x in self.data if x != n][0]
+        other = ([x for x in self.data if x != n] or [n])[0]
 
         def later():
             time.sleep(2.5)
             ask = text.split("】")[-1].strip()
-            if "问" in ask and "@" not in ask.replace("@" + n, ""):
+            if "问" in ask and ("@" + n) in ask and "@" not in ask.replace("@" + n, ""):
                 reply = "（演示）这个我需要 @%s 确认一下截图点位。" % other
             else:
                 reply = "（演示回复）收到，我是 %s。已看到房间里的新内容，针对「%s」的处理结果在这里。" % (n, ask[:40])
@@ -220,38 +236,48 @@ class DemoBackend:
         return True
 
 
-# ---------- 房间 ----------
+# ---------- 会话（群聊 / 单聊） ----------
 
-class Room:
+class Hub:
     def __init__(self, backend):
         self.b = backend
         self.lock = threading.RLock()
-        self.msgs = []        # {id, from, to[], text, ts}
-        self.cursor = {}      # agent -> 已看过的房间消息条数
-        self.waiting = {}     # agent -> 发送时它已有的最终回复条数
-        self.pending = []     # {id, from, to, text} 等用户批准的 agent 互 @
+        self.rooms = {}       # id -> room
+        self.waiting = {}     # agent -> (room id, 发送时它已有的最终回复条数)
         self.allow = False
-        self.hops = 0
         self.status = {}
-        self.got = {}         # agent -> 已作为正文送给它的房间消息 id
+        self.new_group("群聊")
 
-    def _post(self, frm, to, text):
-        m = {"id": len(self.msgs), "from": frm, "to": to, "text": text, "ts": time.strftime("%H:%M")}
-        self.msgs.append(m)
+    def _room(self, rid, kind, title):
+        self.rooms[rid] = {"id": rid, "kind": kind, "title": title, "msgs": [], "cursor": {}, "got": {},
+                           "pending": [], "hops": 0}
+        return self.rooms[rid]
+
+    def new_group(self, title):
+        with self.lock:
+            n = 1 + sum(1 for r in self.rooms.values() if r["kind"] == "group")
+            return self._room("g%d" % n, "group", title or "群聊 %d" % n)["id"]
+
+    def _dm(self, name):
+        return self.rooms.get("dm:" + name) or self._room("dm:" + name, "dm", name)
+
+    def _post(self, room, frm, to, text):
+        m = {"id": len(room["msgs"]), "from": frm, "to": to, "text": text, "ts": time.strftime("%H:%M")}
+        room["msgs"].append(m)
         return m
 
-    def _deliver(self, agent, lead, mid):
-        """把 agent 没看过的房间内容 + 这次的话（房间消息 mid），送进它的终端。"""
+    def _deliver(self, room, agent, lead, mid):
+        """把 agent 在这个会话里没看过的内容 + 这次的话，送进它的终端。"""
         name = agent["name"]
-        got = self.got.setdefault(name, set())
+        got = room["got"].setdefault(name, set())
         got.add(mid)
-        seen = self.cursor.get(name, 0)
-        news = [m for m in self.msgs[seen:] if m["from"] not in (name, "system") and m["id"] not in got]
-        if name not in self.cursor:
-            self._post("system", [], "%s 加入了群聊" % name)
+        seen = room["cursor"].get(name, 0)
+        news = [m for m in room["msgs"][seen:] if m["from"] not in (name, "system") and m["id"] not in got]
+        if room["kind"] == "group" and name not in room["cursor"]:
+            self._post(room, "system", [], "%s 加入了群聊" % name)
         parts = []
         if news:
-            parts.append("【房间里你还没看过的内容，仅供参考】")
+            parts.append("【群聊「%s」里你还没看过的内容，仅供参考】" % room["title"])
             for m in news:
                 who = "用户" if m["from"] == "user" else m["from"]
                 tgt = (" → " + "、".join(m["to"])) if m["to"] else ""
@@ -260,39 +286,55 @@ class Room:
         parts.append(lead)
         _, finals = self.b.read(agent)
         ok = self.b.send(agent, "\n".join(parts))
-        self.cursor[name] = len(self.msgs)
+        room["cursor"][name] = len(room["msgs"])
         if ok:
-            self.waiting[name] = len(finals)
+            self.waiting[name] = (room["id"], len(finals))
         return ok
 
-    def user_send(self, text):
+    def user_send(self, rid, text):
         with self.lock:
             agents = {a["name"]: a for a in self.b.agents()}
-            to = [n for n in agents if re.search(r"@%s(?![\w-])" % re.escape(n), text)]
-            if not to:
-                return "请用 @名字 指定要对话的 agent"
+            if rid.startswith("dm:") and rid[3:] in agents:
+                room, to = self._dm(rid[3:]), [rid[3:]]
+            elif rid in self.rooms:
+                room = self.rooms[rid]
+                to = [n for n in agents if re.search(r"@%s(?![\w-])" % re.escape(n), text)]
+                if not to:
+                    return "请用 @名字 指定要对话的 agent"
+            else:
+                return "会话不存在"
             dead = [n for n in to if not agents[n]["alive"]]
             if dead:
                 return "agent 不在线：" + "、".join(dead)
-            self.hops = 0
-            mid = self._post("user", to, text)["id"]
+            busy = [n for n in to if n in self.waiting]
+            if busy:
+                return "、".join(busy) + " 还在处理上一条消息，等它回复后再发"
+            room["hops"] = 0
+            mid = self._post(room, "user", to if room["kind"] == "group" else [], text)["id"]
             for n in to:
-                self._deliver(agents[n], "【用户对你说】\n" + text[:CLIP], mid)
+                self._deliver(room, agents[n], "【用户对你说】\n" + text[:CLIP], mid)
             return None
 
-    def forward(self, frm, to, text, mid):
+    def _forward(self, room, frm, to, text, mid):
         agents = {a["name"]: a for a in self.b.agents()}
-        if to in agents and agents[to]["alive"]:
-            self._deliver(agents[to], "【%s 在房间里 @ 了你，请直接回复】\n%s" % (frm, text[:CLIP]), mid)
+        if to not in agents or not agents[to]["alive"] or to in self.waiting:
+            return False
+        return self._deliver(room, agents[to], "【%s 在群聊里 @ 了你，请直接回复】\n%s" % (frm, text[:CLIP]), mid)
 
-    def decide(self, pid, ok):
+    def decide(self, rid, pid, ok):
         with self.lock:
-            for p in list(self.pending):
-                if p["id"] == pid:
-                    self.pending.remove(p)
-                    if ok:
-                        self.hops += 1
-                        self.forward(p["from"], p["to"], p["text"], p["mid"])
+            room = self.rooms.get(rid)
+            for p in list(room["pending"]) if room else []:
+                if p["id"] != pid:
+                    continue
+                if not ok:
+                    room["pending"].remove(p)
+                elif self._forward(room, p["from"], p["to"], p["text"], p["mid"]):
+                    room["pending"].remove(p)
+                    room["hops"] += 1
+                else:
+                    return "%s 还在处理上一条消息或不在线" % p["to"]
+            return None
 
     def tick(self):
         with self.lock:
@@ -303,34 +345,44 @@ class Room:
                 self.status[n] = self.b.status(a)
                 if n not in self.waiting:
                     continue
+                rid, base = self.waiting[n]
                 _, finals = self.b.read(a)
-                if len(finals) <= self.waiting[n]:
+                if len(finals) <= base:
                     continue
-                reply = finals[-1]
+                reply, room = finals[-1], self.rooms[rid]
                 del self.waiting[n]
-                mentions = [x for x in names if x != n and re.search(r"@%s(?![\w-])" % re.escape(x), reply)]
-                mid = self._post(n, mentions, reply)["id"]
-                self.cursor[n] = len(self.msgs)
+                mentions = [x for x in names if x != n and re.search(r"@%s(?![\w-])" % re.escape(x), reply)] \
+                    if room["kind"] == "group" else []
+                mid = self._post(room, n, mentions, reply)["id"]
+                room["cursor"][n] = len(room["msgs"])
                 for t in mentions:
-                    if self.allow and self.hops < MAX_HOPS:
-                        self.hops += 1
-                        self.forward(n, t, reply, mid)
+                    auto = self.allow and room["hops"] < MAX_HOPS and self._forward(room, n, t, reply, mid)
+                    if auto:
+                        room["hops"] += 1
                     else:
-                        self.pending.append({"id": secrets.token_hex(4), "from": n, "to": t, "text": reply, "mid": mid})
+                        room["pending"].append({"id": secrets.token_hex(4), "from": n, "to": t, "text": reply, "mid": mid})
 
     def state(self):
         with self.lock:
             agents = self.b.agents()
-            views = {}
             for a in agents:
-                ev, _ = self.b.read(a)
-                views[a["name"]] = [dict(e, text=e["text"][:6000]) for e in ev[-200:]]
+                self._dm(a["name"])
+            live = {a["name"] for a in agents}
+
+            def st(a):
+                n = a["name"]
+                if not a["alive"]:
+                    return "offline"
+                s = self.status.get(n, "idle")
+                return "busy" if n in self.waiting and s == "idle" else s
             return {
-                "agents": [{"name": a["name"], "kind": a["kind"], "cwd": a["cwd"], "tmux": a["tmux"],
-                            "status": "waiting" if a["name"] in self.waiting and self.status.get(a["name"]) == "idle"
-                            else self.status.get(a["name"], "idle")} for a in agents],
-                "room": self.msgs[-300:], "pending": self.pending, "allow": self.allow,
-                "hops": self.hops, "max_hops": MAX_HOPS, "views": views, "joined": list(self.cursor),
+                "agents": [{"name": a["name"], "kind": a["kind"], "cwd": a["cwd"], "tmux": a["tmux"], "status": st(a),
+                            "in": self.waiting.get(a["name"], [None])[0]} for a in agents],
+                "rooms": [{"id": r["id"], "kind": r["kind"], "title": r["title"], "msgs": r["msgs"][-300:],
+                           "pending": r["pending"], "members": list(r["cursor"])}
+                          for r in self.rooms.values() if r["kind"] == "group" or r["id"][3:] in live],
+                "allow": self.allow, "max_hops": MAX_HOPS, "demo": isinstance(self.b, DemoBackend),
+                "home": os.path.join(HOME, "myprojects") if os.path.isdir(os.path.join(HOME, "myprojects")) else HOME,
             }
 
 
@@ -376,14 +428,33 @@ def serve(room, port, token, open_browser):
             except Exception:
                 return self._json({"error": "bad json"}, 400)
             if self.path == "/api/send":
-                err = room.user_send(str(d.get("text", "")).strip())
+                err = room.user_send(str(d.get("room", "")), str(d.get("text", "")).strip())
                 self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
+            elif self.path == "/api/add":
+                name, kind = str(d.get("name", "")).strip(), d.get("kind")
+                cwd = os.path.abspath(os.path.expanduser(str(d.get("cwd") or "~").strip()))
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", name):
+                    err = "名字只能用字母、数字、下划线、短横线，最长 24 位"
+                elif kind not in ("claude", "codex"):
+                    err = "类型只能是 claude 或 codex"
+                elif not os.path.isdir(cwd):
+                    err = "目录不存在：" + cwd
+                else:
+                    with room.lock:
+                        err = room.b.add(name, kind, cwd)
+                self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
+            elif self.path == "/api/open":
+                a = next((x for x in room.b.agents() if x["name"] == d.get("name")), None)
+                ok = bool(a) and room.b.open_terminal(a)
+                self._json({"ok": True} if ok else {"error": "打不开终端"}, 200 if ok else 400)
             elif self.path == "/api/allow":
                 room.allow = bool(d.get("allow"))
                 self._json({"ok": True})
             elif self.path == "/api/decide":
-                room.decide(str(d.get("id")), bool(d.get("ok")))
-                self._json({"ok": True})
+                err = room.decide(str(d.get("room")), str(d.get("id")), bool(d.get("ok")))
+                self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
+            elif self.path == "/api/group":
+                self._json({"ok": True, "id": room.new_group(str(d.get("title", "")).strip()[:30])})
             else:
                 self._json({"error": "not found"}, 404)
 
@@ -403,19 +474,29 @@ def serve(room, port, token, open_browser):
     ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
 
 
+def add_agent(name, kind, cwd):
+    """在 tmux 里启动一个 agent 并登记。成功返回 None，失败返回原因。"""
+    tm, sid = "room-" + name, str(uuid.uuid4())
+    if sh("tmux", "has-session", "-t", "=" + tm)[0] == 0:
+        return "已有同名 agent 在运行"
+    cmd = "claude --session-id %s -n %s" % (sid, name) if kind == "claude" else "codex"
+    code, _ = sh("tmux", "new-session", "-d", "-s", tm, "-x", "200", "-y", "50", "-c", cwd, cmd)
+    if code != 0:
+        return "tmux 会话创建失败"
+    reg = [a for a in load_registry() if a["name"] != name]
+    reg.append({"name": name, "kind": kind, "tmux": tm, "cwd": cwd, "session_id": sid, "started": time.time()})
+    save_registry(reg)
+    return None
+
+
 def cmd_add(name, kind, cwd):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", name):
         sys.exit("名字只能用字母、数字、下划线、短横线")
     cwd = os.path.abspath(os.path.expanduser(cwd))
-    reg = [a for a in load_registry() if a["name"] != name]
-    tm, sid = "room-" + name, str(uuid.uuid4())
-    cmd = "claude --session-id %s -n %s" % (sid, name) if kind == "claude" else "codex"
-    code, _ = sh("tmux", "new-session", "-d", "-s", tm, "-x", "200", "-y", "50", "-c", cwd, cmd)
-    if code != 0:
-        sys.exit("tmux 会话 %s 创建失败（可能已存在）" % tm)
-    reg.append({"name": name, "kind": kind, "tmux": tm, "cwd": cwd, "session_id": sid, "started": time.time()})
-    save_registry(reg)
-    print("已启动 %s（%s）。进入它的终端：tmux attach -t %s" % (name, kind, tm))
+    err = add_agent(name, kind, cwd)
+    if err:
+        sys.exit(err)
+    print("已启动 %s（%s）。进入它的终端：tmux attach -t room-%s" % (name, kind, name))
 
 
 def main():
@@ -431,7 +512,7 @@ def main():
     args = ap.parse_args()
     if args.cmd == "add":
         return cmd_add(args.name, args.kind, args.dir)
-    room = Room(DemoBackend() if args.demo else TmuxBackend())
+    room = Hub(DemoBackend() if args.demo else TmuxBackend())
     serve(room, args.port, secrets.token_hex(16), not args.no_open)
 
 
