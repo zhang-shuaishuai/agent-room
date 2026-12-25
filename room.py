@@ -36,6 +36,23 @@ def save_registry(items):
         json.dump(items, f, ensure_ascii=False, indent=1)
 
 
+def load_token():
+    """页面调用接口用的令牌。存盘，服务重启后已打开的页面仍然可用。"""
+    path = os.path.join(CONF, "token")
+    try:
+        tok = open(path).read().strip()
+        if re.fullmatch(r"[0-9a-f]{32}", tok):
+            return tok
+    except Exception:
+        pass
+    os.makedirs(CONF, exist_ok=True)
+    tok = secrets.token_hex(16)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(tok)
+    return tok
+
+
 # ---------- 会话记录解析 ----------
 
 def _text_of(content, kinds):
@@ -595,7 +612,7 @@ def main():
     if args.cmd == "add":
         return cmd_add(args.name, args.kind, args.dir)
     room = Hub(DemoBackend() if args.demo else TmuxBackend())
-    serve(room, args.port, secrets.token_hex(16), not args.no_open)
+    serve(room, args.port, load_token(), not args.no_open)
 
 
 if __name__ == "__main__":

@@ -203,6 +203,7 @@ const room = () => S.rooms.find(r => r.id === cur);
 
 async function post(path, body) {
   const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Room-Token": TOKEN }, body: JSON.stringify(body) });
+  if (r.status === 403) { location.reload(); return { error: "页面已过期，正在刷新" }; }
   return r.json();
 }
 
