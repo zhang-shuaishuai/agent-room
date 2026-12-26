@@ -761,7 +761,8 @@ class Hub:
 
     def _forward(self, room, frm, to, text, mid):
         agents = {a["name"]: a for a in self.b.agents()}
-        if to not in agents or not agents[to]["alive"] or to in self.waiting:
+        # 对方还在忙也照送，由它的 CLI 自己排队，和用户连发消息一个处理
+        if to not in agents or not agents[to]["alive"]:
             return False
         if self.b.status(agents[to]) == "needs_you":
             return False
@@ -816,7 +817,7 @@ class Hub:
                     room["pending"].remove(p)
                     room["hops"] += 1
                 else:
-                    return "%s 还在处理上一条消息、在等你确认，或不在线" % p["to"]
+                    return "%s 在终端里等你选择，或不在线" % p["to"]
             return None
 
     def tick(self):
