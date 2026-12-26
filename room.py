@@ -337,6 +337,15 @@ class TmuxBackend:
             pane = tab(a["tty"], "read") or ""
         else:
             _, pane = sh("tmux", "capture-pane", "-p", "-t", a["tmux"])
+        if not pane.strip():        # 这一次没读到屏幕：沿用上一次的判断，别当成空闲
+            return self.last_status.get(a["name"], "idle")
+        st = self._judge(a, pane)
+        self.last_status[a["name"]] = st
+        return st
+
+    last_status = {}
+
+    def _judge(self, a, pane):
         tail = "\n".join(pane.strip().splitlines()[-15:])
         # 留一份屏幕末尾，它在等你选的时候页面要原样显示出来
         self.screens[a["name"]] = "\n".join(l.rstrip() for l in pane.rstrip().splitlines() if l.strip())[-1800:]
