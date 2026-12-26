@@ -183,6 +183,11 @@
                 background: var(--strong); color: var(--strong-ink); font-size: 13px; line-height: 20px; padding: 0; }
   .pics { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
   .pics:first-child { margin-top: 2px; }
+  .viewer { position: fixed; inset: 0; z-index: 50; display: none; place-items: center; background: rgba(0,0,0,.82); cursor: zoom-out; padding: 14px; }
+  .viewer.show { display: grid; }
+  .viewer img { max-width: 100%; max-height: calc(100vh - 28px); max-height: calc(100dvh - 28px); border-radius: 6px; }
+  .viewer button { position: fixed; top: 12px; right: 12px; width: 40px; height: 40px; border-radius: 50%; border: 0; cursor: pointer;
+                   background: rgba(255,255,255,.16); color: #fff; font-size: 24px; line-height: 40px; padding: 0; }
   .pic { display: block; text-decoration: none; color: var(--dim); font-size: 11px; text-align: center; }
   .pic img { display: block; max-width: 180px; max-height: 130px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); }
   .box { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line);
@@ -250,6 +255,7 @@
   </div>
 </aside>
 
+<div class="viewer" id="viewer"><button aria-label="关闭">×</button><img alt=""></div>
 <dialog id="dlgAgent">
   <h2>新建 agent</h2>
   <p>会在后台终端里启动它，并为它建一个单聊。</p>
@@ -320,6 +326,7 @@ function renderAtts() {
   atts.forEach((path, k) => {
     const d = el("div", "att"), im = el("img"), x = el("button", null, "×");
     im.src = "/upload/" + path.slice(path.indexOf("/uploads/") + 9); im.alt = "image" + (k + 1);
+    im.style.cursor = "zoom-in"; im.onclick = () => viewImage(im.src);
     x.title = "删除这张图片"; x.setAttribute("aria-label", "删除 image" + (k + 1));
     x.onclick = () => { atts.splice(k, 1); post("/api/unupload", { path }); renderAtts(); $("input").focus(); };
     d.append(im, x, el("span", null, "image" + (k + 1)));
@@ -351,6 +358,10 @@ function avatar(name, cls, status) {
   return a;
 }
 
+function viewImage(src) { const v = $("viewer"); v.querySelector("img").src = src; v.classList.add("show"); }
+function closeImage() { $("viewer").classList.remove("show"); }
+$("viewer").onclick = closeImage;        // 点任意位置、点 ×、按 Esc 都能关
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeImage(); });
 const IMG_RE = /\[图片 ([^\]]+)\]/g;
 function rich(text) {
   const frag = document.createDocumentFragment();
@@ -363,7 +374,8 @@ function rich(text) {
     const a = el("a", "pic"), k = m[1].indexOf("/uploads/"), label = "image" + (++n);
     a.title = m[1];
     if (k >= 0) {
-      a.href = "/upload/" + m[1].slice(k + 9); a.target = "_blank"; a.rel = "noopener";
+      a.href = "/upload/" + m[1].slice(k + 9);
+      a.onclick = (e) => { e.preventDefault(); viewImage(a.href); };       // 在页面里放大看，不另开窗口（手机上另开的窗口关不掉）
       const im = el("img"); im.src = a.href; im.alt = label;
       im.onerror = () => { im.remove(); a.className = "img"; a.textContent = label + "（已清理）"; };
       a.append(im);
