@@ -600,7 +600,7 @@ class Hub:
                         found[cur]["replies"].append({"from": n, "text": text, "t": t})
                         found[cur]["seen"][n] = t
                         open_rid = None
-                if open_rid and a["alive"] and self.b.status(a) == "busy":     # 重启时它还在回这条
+                if open_rid and a["alive"] and self.b.status(a) in ("busy", "needs_you"):     # 重启时它还在回这条，或停在确认框上
                     self.waiting[n] = {"queue": [open_rid], "base": len(self.b.read(a)[1]), "got": 0, "last": time.time()}
             for rid, f in found.items():
                 if rid.startswith("dm:"):
