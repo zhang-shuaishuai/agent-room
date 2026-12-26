@@ -136,6 +136,19 @@
          font-size: 12px; color: var(--accent); text-decoration: none; line-height: 20px; vertical-align: 1px; }
   .img::before { content: "▧ "; opacity: .7; }
   a.img:hover { border-color: var(--accent); }
+  .quote { border-left: 2px solid var(--accent); padding: 1px 0 1px 8px; margin: 0 0 6px; font-size: 12.5px; color: var(--dim);
+           white-space: normal; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .qbtn { align-self: flex-end; border: 0; background: none; cursor: pointer; color: var(--dim); font-size: 11px; padding: 2px 4px 0;
+          opacity: 0; transition: opacity .12s; font-family: inherit; }
+  .line:hover .qbtn, .qbtn:focus-visible { opacity: .75; }
+  .qbtn:hover { color: var(--accent); opacity: 1 !important; }
+  @media (hover: none) { .qbtn { opacity: .55; } }
+  .line .avatar.tap { cursor: pointer; }
+  .qchip { display: none; align-items: center; gap: 8px; margin: 2px 0 8px; padding: 5px 6px 5px 10px; border-left: 2px solid var(--accent);
+           background: var(--side); border-radius: 0 8px 8px 0; font-size: 12.5px; color: var(--dim); }
+  .qchip.has { display: flex; }
+  .qchip span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .qchip button { border: 0; background: none; cursor: pointer; color: var(--dim); font-size: 15px; line-height: 1; padding: 2px 4px; }
   .sys { align-self: center; font-size: 12px; color: var(--dim); background: var(--side); border-radius: 999px; padding: 2px 12px; }
   .typing { display: inline-flex; gap: 4px; align-items: center; height: 22px; }
   .typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--dim); animation: blink 1.2s infinite; }
@@ -287,6 +300,7 @@
     <div class="composer">
       <div class="pop" id="pop"></div>
       <div class="box">
+        <div class="qchip" id="qchip"></div>
         <div class="atts" id="atts"></div>
         <div class="inrow">
           <textarea id="input" rows="1"></textarea>
@@ -374,13 +388,42 @@ function richText(text) {
   return frag;
 }
 
-function line(who, mine, text, time) {
+const QUOTE_RE = /^\[引用 ([^：\]\n]+)：([^\]\n]*)\]\n?/;
+function clip(text, n) {
+  const t = text.replace(QUOTE_RE, "").replace(IMG_RE, "（图片）").replace(/\s+/g, " ").trim();
+  return t.length > n ? t.slice(0, n) + "…" : t;
+}
+let quote = null;              // 输入框上方待发送的引用：{room, id, who, text}
+function renderQuote() {
+  if (quote && quote.room !== cur) quote = null;
+  const box = $("qchip"); box.replaceChildren(); box.classList.toggle("has", !!quote);
+  if (!quote) return;
+  const x = el("button", null, "×"); x.title = "取消引用";
+  x.onclick = () => { quote = null; renderQuote(); $("input").focus(); };
+  box.append(el("span", null, "引用 " + quote.who + "：" + quote.text), x);
+}
+function mention(name) {      // 群聊里点头像：输入框加上 @它
+  const i = $("input");
+  if (!new RegExp("@" + name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&") + "(?![A-Za-z0-9_-])").test(i.value))
+    i.value = i.value + (i.value && !/\s$/.test(i.value) ? " " : "") + "@" + name + " ";
+  i.focus(); i.selectionStart = i.selectionEnd = i.value.length;
+}
+function line(who, mine, text, time, m, group) {
   const l = el("div", "line" + (mine ? " me" : "")), col = el("div", "col"), w = el("div", "who");
   if (!mine) w.append(el("b", null, who));
   w.append(time || "");
-  const b = el("div", "bubble"); b.append(rich(text));
+  const b = el("div", "bubble"), q = QUOTE_RE.exec(text);
+  if (q) { const d = el("div", "quote", (q[1] === "用户" ? "我" : q[1]) + "：" + q[2]); d.title = q[2]; b.append(d); text = text.slice(q[0].length); }
+  b.append(rich(text));
   col.append(w, b);
-  l.append(avatar(mine ? "__me" : who, "sm"), col);
+  if (m) {
+    const qb = el("button", "qbtn", "引用"); qb.title = "引用这条消息";
+    qb.onclick = () => { quote = { room: cur, id: m.id, who: mine ? "我" : who, text: clip(m.text, 60) }; renderQuote(); $("input").focus(); };
+    col.append(qb);
+  }
+  const av = avatar(mine ? "__me" : who, "sm");
+  if (group && !mine && S.agents.some(a => a.name === who)) { av.classList.add("tap"); av.title = "@" + who; av.onclick = () => mention(who); }
+  l.append(av, col);
   return l;
 }
 
@@ -550,7 +593,7 @@ function renderMain() {
       d.append(y); list.append(d);
     }
   }
-  r.msgs.forEach(m => list.append(m.from === "system" ? el("div", "sys", m.text) : line(m.from, m.from === "user", m.text, m.ts)));
+  r.msgs.forEach(m => list.append(m.from === "system" ? el("div", "sys", m.text) : line(m.from, m.from === "user", m.text, m.ts, m, r.kind === "group")));
   here.filter(a => a.status === "busy").forEach(a => list.append(typing(a.name)));
   const need = r.kind === "group" ? S.agents.filter(a => a.status === "needs_you" && (a.ins.includes(cur) || r.members.includes(a.name))) : S.agents.filter(a => a.status === "needs_you" && a.name === r.title);
   need.forEach(a => {
@@ -598,7 +641,7 @@ function render() {
   if (S.boot !== bootId) { bootId = S.boot; seen = null; }
   if (!seen && S.ready) { seen = {}; S.rooms.forEach(r => seen[r.id] = r.msgs.length); }
   if (seen && !document.hidden && room()) seen[cur] = room().msgs.length;
-  renderSide(); renderMain(); syncScreens();
+  renderSide(); renderMain(); syncScreens(); renderQuote();
   $("allow").checked = S.allow;
 }
 
@@ -643,10 +686,10 @@ async function send() {
   if ((!text && !atts.length) || !room()) return;
   const full = [text, atts.map(p => "[图片 " + p + "]").join(" ")].filter(Boolean).join("\n");
   $("send").disabled = true;
-  const r = await post("/api/send", { room: cur, text: full });
+  const r = await post("/api/send", { room: cur, text: full, quote: quote && quote.room === cur ? quote.id : null });
   $("send").disabled = false;
   $("err").textContent = r.error || "";
-  if (!r.error) { i.value = ""; i.style.height = ""; lastKey = ""; atts = []; renderAtts(); }
+  if (!r.error) { i.value = ""; i.style.height = ""; lastKey = ""; atts = []; renderAtts(); quote = null; renderQuote(); }
   refresh();
 }
 

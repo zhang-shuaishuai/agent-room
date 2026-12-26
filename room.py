@@ -45,6 +45,8 @@ MARK_RE = re.compile(r"^\[agent-room (\S+) #(\d+)\][ \t]*")
 LEAD_RE = re.compile(r"(?m)^(?:\[agent-room [^\]\n]+\] )?(?:用户[^\n：]*远程发来|[^\n：]+ @ 了你)[^\n：]*：[ \t]*$")
 REMOTE = "（用户不在终端前，只看最终回复）"   # 只在它第一次进这个会话时提一句
 JOINED = "  ⏎  "      # 接入的会话收不了多行，换行被压成这个
+QUOTE_LEN = 60
+QUOTE_RE = re.compile(r"^\[引用 [^：\]\n]+：[^\]\n]*\]\n?")
 
 
 def load_groups():
@@ -680,7 +682,19 @@ class Hub:
         threading.Thread(target=push, daemon=True).start()
         return True
 
-    def user_send(self, rid, text):
+    def _quote(self, room, qid):
+        """引用一条消息：只带是谁说的和开头一小段。对方的记录里有原文，靠这一小段就能对上，不用整条再发一遍。"""
+        if not isinstance(qid, int) or not 0 <= qid < len(room["msgs"]) or room["msgs"][qid]["from"] == "system":
+            return ""
+        q = room["msgs"][qid]
+        body = QUOTE_RE.sub("", q["text"])                  # 被引用的消息自己带的引用不再套一层
+        body = re.sub(r"\[图片 [^\]]+\]", "（图片）", body)
+        body = " ".join(body.split()).replace("@", "＠").replace("[", "［").replace("]", "］")   # 引用不算 @
+        if len(body) > QUOTE_LEN:
+            body = body[:QUOTE_LEN] + "…"
+        return "[引用 %s：%s]\n" % ("用户" if q["from"] == "user" else q["from"], body)
+
+    def user_send(self, rid, text, quote=None):
         with self.lock:
             agents = {a["name"]: a for a in self.b.agents()}
             if rid.startswith("dm:") and rid[3:] in agents:
@@ -699,6 +713,7 @@ class Hub:
             if self.b.status(agents[to[0]]) == "needs_you":
                 return to[0] + " 在等你选择，先用对话里的按钮处理，或取消后再发消息"
             room["hops"] = 0
+            text = self._quote(room, quote) + text
             mid = self._post(room, "user", to if room["kind"] == "group" else [], text)["id"]
             if len(to) == 1:
                 where = "在群聊「%s」" % room["title"] if room["kind"] == "group" else ""
@@ -1052,7 +1067,7 @@ def serve(room, port, token, open_browser):
                     os.remove(f)
                 return self._json({"ok": True})
             if self.path == "/api/send":
-                err = room.user_send(str(d.get("room", "")), str(d.get("text", "")).strip())
+                err = room.user_send(str(d.get("room", "")), str(d.get("text", "")).strip(), d.get("quote"))
                 self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
             elif self.path == "/api/add":
                 name, kind = str(d.get("name", "")).strip(), d.get("kind")
