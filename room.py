@@ -348,6 +348,9 @@ class TmuxBackend:
         # 光标停在编号选项上（权限确认、1/2/3 选择题），或在问是否信任目录
         if re.search(r"^\s*[❯›>]\s*\d+\.\s", tail, re.M) or "Trust this folder" in tail:
             return "needs_you"
+        # Codex 的命令确认框
+        if "Press enter to confirm" in tail or "Would you like to run" in tail:
+            return "needs_you"
         if re.search(r"esc to interrupt", tail, re.I):
             return "busy"
         return "idle"
@@ -844,11 +847,18 @@ class Hub:
                 if w["got"] >= len(w["queue"]) or (w["got"] >= 1 and quiet):
                     del self.waiting[n]
                     self._relay_done(n, {x["name"]: x for x in agents})
-                elif w["got"] == 0 and self.status[n] == "idle" and time.time() - w["last"] > 30:
-                    # 它已经停下来半分钟了却没有回复：这一轮被取消或中断了，别让页面一直显示正在处理
-                    for rid in dict.fromkeys(self.waiting.pop(n)["queue"]):
+                elif self.status[n] != "idle":
+                    w["idle"] = None
+                elif w["got"] == 0 and not w.get("stalled"):
+                    # 连续空闲满一分钟还没有回复：提示一次，但继续等。屏幕判断可能看错（比如它停在确认框上），
+                    # 所以不放弃这一轮，它之后回复了照样同步过来
+                    w["idle"] = w.get("idle") or time.time()
+                    if time.time() - max(w["idle"], w["last"]) <= 60:
+                        continue
+                    w["stalled"] = True
+                    for rid in dict.fromkeys(w["queue"]):
                         if rid in self.rooms:
-                            self._post(self.rooms[rid], "system", [], "%s 这一轮没有给出回复（被取消或中断了）" % n)
+                            self._post(self.rooms[rid], "system", [], "%s 停下来一分钟了还没有回复，可能被取消或在等你确认；它之后回复了仍会同步到这里" % n)
                     for room in self.rooms.values():
                         for relay in [r for r in room["relays"] if r["wait"] == n]:
                             room["relays"].remove(relay)
