@@ -686,7 +686,9 @@ async function send() {
   if ((!text && !atts.length) || !room()) return;
   const full = [text, atts.map(p => "[图片 " + p + "]").join(" ")].filter(Boolean).join("\n");
   $("send").disabled = true;
-  const r = await post("/api/send", { room: cur, text: full, quote: quote && quote.room === cur ? quote.id : null });
+  let r;
+  try { r = await post("/api/send", { room: cur, text: full, quote: quote && quote.room === cur ? quote.id : null }); }
+  catch (e) { r = { error: "没发出去：连不上 agent-room 服务。内容还在输入框里，稍后再点发送" }; }
   $("send").disabled = false;
   $("err").textContent = r.error || "";
   if (!r.error) { i.value = ""; i.style.height = ""; lastKey = ""; atts = []; renderAtts(); quote = null; renderQuote(); }

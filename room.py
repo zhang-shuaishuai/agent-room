@@ -32,7 +32,8 @@ def save_upload(rid, ctype, data):
     return path
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "index.html")
 MAX_HOPS = 4          # agent 互相 @ 的连续自动转发上限
-CLIP = 4000           # 单条消息带给 agent 的最大字数
+CLIP = 4000           # 补给 agent 的群聊旧消息，单条最多带这么多字
+MAX_TEXT = 20000      # 你发的单条消息的上限，超过就拒绝，不悄悄截断
 NAME_RE = re.compile(r"[\w-]{1,24}")   # 中文、字母、数字、下划线、短横线
 NAME_HINT = "名字可以用中文、字母、数字、下划线、短横线，不能有空格和标点，最长 24 个字"
 
@@ -455,8 +456,8 @@ return "none"
                 tab(a["tty"], "enter")
                 time.sleep(1.5)
                 if tail not in squash()[-80:]:      # 消息已经不在屏幕最末尾，说明提交出去了
-                    break
-            return True
+                    return True
+            return "typed"      # 字打进去了，但没看到它被提交
         buf = a["tmux"] + "-buf"
         sh("tmux", "load-buffer", "-b", buf, "-", data=text)
         code, _ = sh("tmux", "paste-buffer", "-p", "-d", "-b", buf, "-t", a["tmux"])
@@ -659,9 +660,9 @@ class Hub:
                 who = "用户" if m["from"] == "user" else m["from"]
                 tgt = (" → " + "、".join(m["to"])) if m["to"] else ""
                 parts.append("%s%s：%s" % (who, tgt, m["text"][:CLIP]))
-            parts += [lead + "：", text[:CLIP]]
+            parts += [lead + "：", text]
         else:
-            parts = [mark + " " + lead + "：", text[:CLIP]]
+            parts = [mark + " " + lead + "：", text]
         _, finals = self.b.read(agent)
         room["cursor"][name] = len(room["msgs"])
         w = self.waiting.get(name)
@@ -671,14 +672,25 @@ class Hub:
             self.waiting[name] = {"queue": [room["id"]], "base": len(finals), "got": 0, "last": time.time()}
 
         def push(text="\n".join(parts)):      # 送进终端要一两秒，放到后台，页面不用等
-            if self.b.send(agent, text):
-                with self.lock:
-                    if name in self.waiting:
-                        self.waiting[name]["last"] = time.time()
-                return
+            try:
+                res = self.b.send(agent, text)
+            except Exception as e:
+                print("send error:", e, file=sys.stderr)
+                res = False
             with self.lock:
-                self.waiting.pop(name, None)
-                self._post(room, "system", [], "消息没有送达 %s 的终端" % name)
+                w = self.waiting.get(name)
+                if res:
+                    if w:
+                        w["last"] = time.time()
+                    if res == "typed":
+                        self._post(room, "system", [], "消息已经打进 %s 的输入框，但没有确认提交成功。去它的终端看一眼，需要的话按一下回车" % name)
+                    return
+                if w:       # 只撤掉这一条的等待，它手上别的消息照常等
+                    if room["id"] in w["queue"]:
+                        w["queue"].remove(room["id"])
+                    if not w["queue"]:
+                        del self.waiting[name]
+                self._post(room, "system", [], "消息没有送达 %s 的终端，请重发" % name)
         threading.Thread(target=push, daemon=True).start()
         return True
 
@@ -712,6 +724,8 @@ class Hub:
             # 终端停在选择或确认上时，送进去的回车会被当成"选第一项"，所以必须拦住
             if self.b.status(agents[to[0]]) == "needs_you":
                 return to[0] + " 在等你选择，先用对话里的按钮处理，或取消后再发消息"
+            if len(text) > MAX_TEXT:
+                return "消息太长（%d 字），上限 %d 字。长内容建议存成文件，把路径发给它" % (len(text), MAX_TEXT)
             room["hops"] = 0
             text = self._quote(room, quote) + text
             mid = self._post(room, "user", to if room["kind"] == "group" else [], text)["id"]
