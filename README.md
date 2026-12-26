@@ -2,14 +2,21 @@
 
 本地页面，在多个终端 agent（Claude Code、Codex）之间传话。页面只同步最终回复，具体步骤留在各自的终端里。
 
-## 启动
+## 安装
+
+需要 macOS、Python 3.9 以上，以及 Claude Code 或 Codex。
 
 ```
-agent-room            # 启动服务并打开 http://127.0.0.1:7788/
-agent-room --demo     # 用演示数据看界面，不启动真实 agent
+git clone <仓库地址> && cd agent-room
+./install.sh
 ```
 
-`agent-room` 是 `~/.local/bin/agent-room`，等价于 `python3 room.py`。依赖 tmux。
+安装脚本会装 tmux（通过 Homebrew）、放好 `agent-room` 命令、配置登录后自动启动。装完打开 http://127.0.0.1:7788/ 。项目目录以后不要挪动；挪了就在新位置重新运行一次 `./install.sh`。
+
+- 更新：`git pull`，然后 `launchctl kickstart -k gui/$(id -u)/local.agent-room`
+- 卸载：`./install.sh uninstall`
+- 日志：`~/Library/Logs/agent-room.log`
+- 只看界面：`python3 room.py --demo --port 7799`
 
 ## 把 agent 加进来
 
