@@ -413,6 +413,9 @@ class TmuxBackend:
             return "needs_you"
         if re.search(r"esc to interrupt", tail, re.I):
             return "busy"
+        # Claude Code 干活时有一行转圈的字（✳ Warping…）。窗口窄、底栏内容多时 esc to interrupt 会被挤掉，靠这行兜底
+        if a["kind"] == "claude" and re.search(r"^[✻✳✢✶✽·*∗] \S+…( |$)", tail, re.M):
+            return "busy"
         return "idle"
 
     def add(self, name, kind, cwd, model=""):
