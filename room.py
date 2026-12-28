@@ -7,7 +7,7 @@
   python3 room.py                                         启动页面服务
   python3 room.py --demo                                  用演示数据启动页面
 """
-import argparse, datetime, glob, hashlib, hmac, ipaddress, json, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.parse, uuid, webbrowser
+import argparse, datetime, glob, hashlib, hmac, ipaddress, json, mimetypes, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.parse, uuid, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOME = os.path.expanduser("~")
@@ -16,6 +16,9 @@ REGISTRY = os.path.join(CONF, "agents.json")
 UPLOADS = os.path.join(CONF, "uploads")     # 粘贴进页面的图片，按会话分目录
 IMAGE_EXT = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
 MAX_UPLOAD = 20 * 1024 * 1024
+# 消息里提到的本机文件：Markdown 链接的目标、行内代码里的路径
+PATH_RES = [re.compile(r"\]\(<([^>\n]+)>\)"), re.compile(r"\]\(([^\s)<][^\s)]*)\)"), re.compile(r"`([^`\n]+)`")]
+TEXT_EXT = {"md", "txt", "log", "json", "jsonl", "yml", "yaml", "toml", "ini", "csv", "tsv", "py", "sh", "js", "ts", "cs", "css", "xml", "diff", "patch"}
 
 
 def upload_dir(rid):
@@ -631,6 +634,8 @@ class Hub:
         self.allow = False
         self.status = {}
         self.boot = secrets.token_hex(4)     # 每次启动不同，页面靠它知道服务重启过
+        self.fkey = secrets.token_hex(8)     # 文件链接里带的钥匙，每次启动不同
+        self.fcache = (None, set(), [])
         self.ready = isinstance(backend, DemoBackend)
 
     def _room(self, rid, kind, title):
@@ -711,6 +716,38 @@ class Hub:
                 for n, t in f["seen"].items():
                     room["cursor"][n] = sum(1 for m in room["msgs"] if m["t"] <= t + 1)
             self._save_groups()
+
+    def file_ok(self, path):
+        """页面要打开本机文件 path：只放行消息里提到过的文件，以及它们所在文件夹里的东西。放行返回真实路径。"""
+        with self.lock:
+            stamp = tuple((rid, len(r["msgs"])) for rid, r in self.rooms.items())
+            if self.fcache[0] != stamp:
+                files, dirs = set(), set()
+                for r in self.rooms.values():
+                    for m in r["msgs"]:
+                        for rx in PATH_RES:
+                            for c in rx.findall(m["text"]):
+                                c = re.sub(r"(:\d+)+$|#.*$", "", c.strip())
+                                if c.startswith("~/"):
+                                    c = HOME + c[1:]
+                                if not c.startswith("/") or len(c) > 1000:
+                                    continue
+                                f = os.path.realpath(c)
+                                if not os.path.isfile(f):
+                                    continue
+                                files.add(f)
+                                d = os.path.dirname(f)
+                                # 文件夹整个放行要够深：家目录下至少两层（~/Desktop/xx），别的地方至少三层
+                                rel = os.path.relpath(d, HOME)
+                                deep = len(rel.split(os.sep)) >= 2 if not rel.startswith("..") else d.count(os.sep) >= 3
+                                if deep:
+                                    dirs.add(d + os.sep)
+                self.fcache = (stamp, files, sorted(dirs))
+            _, files, dirs = self.fcache
+        real = os.path.realpath(path)
+        if any(x.startswith(".") for x in real.split(os.sep)) or not os.path.isfile(real):     # 隐藏目录里是配置和密钥，一律不给
+            return None
+        return real if real in files or any(real.startswith(d) for d in dirs) else None
 
     def _dm(self, name):
         return self.rooms.get("dm:" + name) or self._room("dm:" + name, "dm", name)
@@ -1033,7 +1070,7 @@ class Hub:
                                       for x in r["relays"] if x["i"] < len(x["order"])]}
                           for r in self.rooms.values() if r["kind"] == "group" or r["id"][3:] in live],
                 "models": model_choices(), "model_default": load_models(), "ui": int(os.path.getmtime(WEB)),
-                "allow": self.allow, "max_hops": MAX_HOPS, "boot": self.boot, "ready": self.ready, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
+                "allow": self.allow, "max_hops": MAX_HOPS, "boot": self.boot, "fkey": self.fkey, "ready": self.ready, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
                 "home": os.path.join(HOME, "myprojects") if os.path.isdir(os.path.join(HOME, "myprojects")) else HOME,
             }
 
@@ -1116,8 +1153,43 @@ def serve(room, port, token, open_browser):
             self.end_headers()
             self.wfile.write(body)
 
+        def _file(self, who):
+            def fail(code, msg):
+                body = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+                        "<body style='font:14px -apple-system,sans-serif;padding:40px;color:#555'>" + msg).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            # 钥匙放在地址里：网页引用的同目录图片会自动带上它
+            m = re.match(r"/file/([0-9a-f]{16})(/[^?#]*)", self.path)
+            if who is None or not m or not hmac.compare_digest(m.group(1), room.fkey):
+                return fail(403, "打不开：链接已失效。回到 agent-room 页面重新点一次。")
+            p = urllib.parse.unquote(m.group(2))
+            real = room.file_ok(HOME + p[2:] if p.startswith("/~/") else p)
+            if not real:
+                return fail(404, "打不开：文件不存在，或者不在 agent 消息提到过的文件夹里。")
+            ext = os.path.splitext(real)[1][1:].lower()
+            ctype = "text/plain" if ext in TEXT_EXT else mimetypes.guess_type(real)[0] or "application/octet-stream"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith("text/") else ""))
+            self.send_header("Content-Length", str(os.path.getsize(real)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if ext in ("html", "htm", "svg", "xhtml"):      # 网页里的脚本可以跑，但碰不到 agent-room 自己的页面和接口
+                self.send_header("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-modals allow-downloads allow-forms")
+            self.end_headers()
+            try:
+                with open(real, "rb") as f:
+                    shutil.copyfileobj(f, self.wfile)
+            except OSError:
+                pass
+
         def do_GET(self):
             who = self._who()
+            if self.path.startswith("/file/"):
+                return self._file(who)
             if who == "login" and self.path == "/":
                 html = LOGIN_PAGE.encode()
                 self.send_response(200)

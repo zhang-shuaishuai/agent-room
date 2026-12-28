@@ -149,6 +149,8 @@
   .md hr { border: 0; border-top: 1px solid var(--line); margin: 11px 0; }
   .md a { color: var(--accent); text-decoration: none; border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
   .md a:hover { border-bottom-color: var(--accent); }
+  .md a.file:has(code) { border-bottom: 0; }
+  .md a.file code { color: var(--accent); }
   .md .mtable { overflow-x: auto; margin: 5px 0 9px; }
   .md table { border-collapse: collapse; font-size: 13px; line-height: 1.55; }
   .md th, .md td { border-bottom: 1px solid var(--line); padding: 4px 14px 4px 0; text-align: left; vertical-align: top; }
@@ -540,19 +542,33 @@ function mention(name) {      // 群聊里点头像：输入框加上 @它
 /* agent 回复里的 Markdown 排版。自己解析、直接生成节点，不拼 HTML 字符串，回复里的内容不会被当成代码执行 */
 const MD_BLOCK = /^\s*(#{1,6}\s|```|>|([-*+]|\d+[.)])\s|([-*_])(\s*\3){2,}\s*$)/;
 const MD_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+function fileLink(path) {       // 本机文件：交给服务送过来，新标签页打开
+  path = path.trim().replace(/(:\d+)+$|#.*$/, "");
+  if (!/^(~\/|\/)/.test(path) || !S.fkey) return null;
+  const a = el("a", "file");
+  a.href = "/file/" + S.fkey + (path[0] === "~" ? "/" : "") + path.split("/").map(encodeURIComponent).join("/");
+  a.target = "_blank"; a.rel = "noopener"; a.title = "在新标签页打开 " + path;
+  return a;
+}
 function mdInline(text, into) {
-  const re = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*(?=\S)([\s\S]*?\S)\*\*|\*(?![\s*])([^*\n]+?)\*(?!\*)|~~(?=\S)([^~\n]*?\S)~~|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"'）】」，。、；]+)/g;
+  const re = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*(?=\S)([\s\S]*?\S)\*\*|\*(?![\s*])([^*\n]+?)\*(?!\*)|~~(?=\S)([^~\n]*?\S)~~|\[([^\]\n]+)\]\((?:<([^>\n]+)>|([^\s)<][^\s)]*))\)|(https?:\/\/[^\s<>"'）】」，。、；]+)/g;
   let i = 0, m;
   while ((m = re.exec(text))) {
     // 单个 * 夹在字母数字中间（比如 2*3*4）不算斜体
     if (m[4] !== undefined && /[A-Za-z0-9]/.test(text[m.index - 1] || "") ) { re.lastIndex = m.index + 1; continue; }
     if (m.index > i) into.append(richText(text.slice(i, m.index)));
-    if (m[1]) into.append(el("code", null, m[2].replace(/^ (?=.*\S)| $/g, "")));
+    if (m[1]) {
+      const c = el("code", null, m[2].replace(/^ (?=.*\S)| $/g, "")), f = /^(~\/|\/Users\/)\S*\.[A-Za-z0-9]{1,6}(:\d+)*$/.test(c.textContent) && fileLink(c.textContent);
+      if (f) { f.append(c); into.append(f); } else into.append(c);
+    }
     else if (m[3] !== undefined) mdInline(m[3], into.appendChild(el("strong")));
     else if (m[4] !== undefined) mdInline(m[4], into.appendChild(el("em")));
     else if (m[5] !== undefined) mdInline(m[5], into.appendChild(el("s")));
     else {
-      const a = el("a", null, m[6] || m[8]); a.href = m[7] || m[8]; a.target = "_blank"; a.rel = "noopener noreferrer"; into.append(a);
+      const to = m[7] || m[8] || m[9], f = !/^https?:\/\//.test(to) && fileLink(to);
+      if (f) { f.textContent = m[6]; into.append(f); }
+      else if (/^https?:\/\//.test(to)) { const a = el("a", null, m[6] || to); a.href = to; a.target = "_blank"; a.rel = "noopener noreferrer"; into.append(a); }
+      else into.append(richText(m[0]));
     }
     i = m.index + m[0].length;
   }
@@ -636,7 +652,7 @@ function md(text) {
   return out;
 }
 function mdPlain(t) {       // 列表预览、引用摘录用：去掉排版符号，只留文字
-  return t.replace(/```\S*/g, "").replace(/^\s*(#{1,6}|>|[-*+])\s+/gm, "").replace(/\*\*|~~|`/g, "").replace(/\[([^\]\n]+)\]\(https?:\/\/[^\s)]+\)/g, "$1")
+  return t.replace(/```\S*/g, "").replace(/^\s*(#{1,6}|>|[-*+])\s+/gm, "").replace(/\*\*|~~|`/g, "").replace(/\[([^\]\n]+)\]\((?:<[^>\n]+>|[^\s)]+)\)/g, "$1")
           .replace(/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/gm, "").replace(/\s*\|\s*/g, " ");
 }
 function line(who, mine, text, time, m, group) {
