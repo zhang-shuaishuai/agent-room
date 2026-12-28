@@ -815,10 +815,13 @@ function renderMain() {
   const r = room(), list = $("list"), main = $("main"), top = $("top");
   $("input").disabled = $("send").disabled = !r;
   if (!r) { renderHome(list, top); shownRoom = ""; syncLatest(); return; }
-  const key = JSON.stringify([cur, r.msgs.length, r.pending, r.members, r.relays, S.agents.map(a => [a.name, a.status, a.ins])]);
+  // 只看和这个会话有关的 agent：别的对话来消息时不重画，正在看的位置不会动
+  const mine = S.agents.filter(a => a.ins.includes(cur) || (r.kind === "group" ? r.members.includes(a.name) : a.name === r.title));
+  const key = JSON.stringify([cur, r.msgs.length, r.pending, r.members, r.relays, S.agents.length, mine.map(a => [a.name, a.status, a.ins.includes(cur), a.model, a.keys, a.joined])]);
   if (key === lastKey) return;
   lastKey = key;
-  const stick = shownRoom !== cur || main.scrollHeight - main.scrollTop - main.clientHeight < 80;      // 刚点进一个会话：直接到最新
+  const at = main.scrollTop;
+  const stick = shownRoom !== cur || main.scrollHeight - at - main.clientHeight < 80;      // 刚点进一个会话：直接到最新
   list.replaceChildren(); top.replaceChildren();
   const head = el("div", "head"), title = el("div", "title"), sub = el("div", "sub"); head.append(title, sub);
   const here = S.agents.filter(a => a.ins.includes(cur));
@@ -899,7 +902,8 @@ function renderMain() {
     d.append(y, n); list.append(d);
   });
   if (stick) main.scrollTop = main.scrollHeight;
-  else if (r.msgs.length > shownMsgs && shownRoom === cur) newBelow = true;     // 翻上去看的时候来了新消息
+  else main.scrollTop = at;      // 重画后放回原来看的位置
+  if (!stick && r.msgs.length > shownMsgs && shownRoom === cur) newBelow = true;     // 翻上去看的时候来了新消息
   shownMsgs = r.msgs.length; shownRoom = cur;
   syncLatest();
 }
