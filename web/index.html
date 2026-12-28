@@ -514,6 +514,11 @@ function preview(r) {
   return (r.kind === "group" ? m.from + "：" : "") + t;
 }
 
+// 最近有消息的排前面；没聊过的保持原来的顺序排在后面
+const lastT = r => (r && r.msgs.length ? r.msgs[r.msgs.length - 1].t : 0);
+const dmRoom = a => S.rooms.find(x => x.id === "dm:" + a.name);
+const recentGroups = () => S.rooms.filter(r => r.kind === "group").sort((x, y) => lastT(y) - lastT(x));
+const recentAgents = () => S.agents.slice().sort((x, y) => lastT(dmRoom(y)) - lastT(dmRoom(x)));
 function renderSide() {
   const c = $("convs"); c.replaceChildren();
   const sect = (label, title, onAdd) => {
@@ -530,14 +535,14 @@ function renderSide() {
     c.append(b);
   };
   sect("群聊", "新建群聊", newGroup);
-  S.rooms.filter(r => r.kind === "group").forEach(r => {
+  recentGroups().forEach(r => {
     const need = r.pending.length > 0;
     item(r.id, avatar("__group"), r.title, need ? "有 agent 想找别的 agent，等你同意" : preview(r) || (r.members.length ? "成员：我、" + r.members.join("、") : "只有你，@ 一个 agent 拉它进群"), [], unread(r), need);
   });
   if (!S.rooms.some(r => r.kind === "group")) c.append(el("div", "none", "还没有群聊，点 + 建一个。"));
   sect("单聊", "新建 agent", newAgent);
-  S.agents.forEach(a => {
-    const r = S.rooms.find(x => x.id === "dm:" + a.name);
+  recentAgents().forEach(a => {
+    const r = dmRoom(a);
     const need = a.status === "needs_you";
     const last = need ? "需要你处理：在终端里等你确认" : a.status === "offline" ? "不在线" : (r && preview(r)) || "还没聊过";
     item("dm:" + a.name, avatar(a.name, "", a.status), a.name, last, [el("span", "kind", a.kind === "claude" ? "Claude Code" : "Codex")], r ? unread(r) : 0, need);
@@ -571,7 +576,7 @@ function renderHome(list, top) {
   const key = "home" + JSON.stringify([S.agents.map(a => [a.name, a.status]), S.rooms.map(r => [r.id, r.title, r.msgs.length, r.pending.length, r.members])]);
   if (key === lastKey) return;
   lastKey = key; list.replaceChildren(); top.replaceChildren();
-  const h = el("div", "home"), groups = S.rooms.filter(r => r.kind === "group");
+  const h = el("div", "home"), groups = recentGroups();
   const busy = S.agents.filter(a => a.status === "busy").length, need = S.agents.filter(a => a.status === "needs_you").length;
   h.append(el("h2", null, "agent-room"));
   h.append(el("p", "lede", !S.agents.length ? "还没有 agent。新建一个，或把正在跑的会话接进来。"
@@ -585,8 +590,8 @@ function renderHome(list, top) {
 
   h.append(el("h3", null, "AGENT"));
   let g = el("div", "grid");
-  S.agents.forEach(a => {
-    const r = S.rooms.find(x => x.id === "dm:" + a.name), needs = a.status === "needs_you";
+  recentAgents().forEach(a => {
+    const r = dmRoom(a), needs = a.status === "needs_you";
     const last = needs ? "在终端里等你确认" : a.status === "offline" ? "不在线" : a.status === "busy" ? "正在处理…" : (r && preview(r)) || "空闲";
     g.append(tile(avatar(a.name, "", a.status), a.name, last, () => openConv("dm:" + a.name), el("span", "kind", a.kind === "claude" ? "Claude Code" : "Codex"), needs ? "need" : ""));
   });
