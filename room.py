@@ -1017,8 +1017,11 @@ class Hub:
                 n = a["name"]
                 if not a["alive"]:
                     return "offline"
-                s = self.status.get(n, "idle")
-                return "busy" if n in self.waiting and s == "idle" else s
+                s, w = self.status.get(n, "idle"), self.waiting.get(n)
+                # 已经回过、终端也停了两秒：多半是几条合并成一轮回完了，不再显示进行中（后台照旧多等一会儿）
+                if w and s == "idle" and not (w["got"] >= 1 and time.time() - w["last"] > 2):
+                    return "busy"
+                return s
             return {
                 "agents": [{"name": a["name"], "kind": a["kind"], "cwd": a["cwd"], "tmux": a.get("tmux", ""), "model": a.get("model", ""), "status": st(a), "joined": bool(a.get("tty")),
                             "screen": self.b.screens.get(a["name"], "") if st(a) == "needs_you" else "",
