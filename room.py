@@ -978,7 +978,7 @@ class Hub:
                            "relays": [{"id": x["id"], "wait": x["wait"], "next": x["order"][x["i"]:]}
                                       for x in r["relays"] if x["i"] < len(x["order"])]}
                           for r in self.rooms.values() if r["kind"] == "group" or r["id"][3:] in live],
-                "models": model_choices(), "model_default": load_models(),
+                "models": model_choices(), "model_default": load_models(), "ui": int(os.path.getmtime(WEB)),
                 "allow": self.allow, "max_hops": MAX_HOPS, "boot": self.boot, "ready": self.ready, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
                 "home": os.path.join(HOME, "myprojects") if os.path.isdir(os.path.join(HOME, "myprojects")) else HOME,
             }
