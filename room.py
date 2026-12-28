@@ -514,6 +514,34 @@ return "none"
 
 # ---------- 后端：演示数据 ----------
 
+DEMO_MD = """**结论：这一批方向对，石桥和三栋村屋通过。** 村落整体还不能算完成。
+
+## 逐项结果
+
+| 位置 | 改动 | 结论 |
+|---|---|---|
+| 5.25 km | 石桥铺装、木栏质感 | 通过 |
+| 5.79 km | 修船棚、系泊木船 | 通过，船偏新 |
+| 7.76 km | 淹水农田的水面 | **未通过**，边缘有白线 |
+
+## 还要改的
+
+1. 新旧建筑混在一起，色号差得多
+   - 新屋偏暖，旧屋偏灰
+   - 建议统一到 `#8a7f6e` 附近
+2. 房子之间太空，缺少*荒废庭院*
+
+### 复查方法
+
+```
+Build/MistRoad.app -reviewShots 50 -reviewFrom 5200 -reviewUntil 5900
+```
+
+> 截图入口只能拍正前方，侧面的结论是估的。
+
+详见 [对照页](https://example.com/compare)，~~上一版的结论作废~~。"""
+
+
 class DemoBackend:
     def __init__(self):
         self.data = {
@@ -577,7 +605,9 @@ class DemoBackend:
         def later():
             time.sleep(2.5)
             ask = text.split("：\n")[-1].strip()
-            if "问" in ask and ("@" + n) in ask and "@" not in ask.replace("@" + n, ""):
+            if "排版" in ask:
+                reply = DEMO_MD
+            elif "问" in ask and ("@" + n) in ask and "@" not in ask.replace("@" + n, ""):
                 reply = "（演示）这个我需要 @%s 确认一下截图点位。" % other
             else:
                 reply = "（演示回复）收到，我是 %s。已看到房间里的新内容，针对「%s」的处理结果在这里。" % (n, ask[:40])
