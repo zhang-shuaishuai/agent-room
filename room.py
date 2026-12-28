@@ -280,6 +280,8 @@ class TmuxBackend:
         if a.get("tty"):
             return a["transcript"] if os.path.exists(a.get("transcript") or "") else None
         if a["kind"] == "claude":
+            if os.path.exists(a.get("transcript") or ""):       # 从接入转过来的会话，记录文件位置是现成的
+                return a["transcript"]
             enc = re.sub(r"[^A-Za-z0-9]", "-", a["cwd"])
             p = os.path.join(HOME, ".claude", "projects", enc, a["session_id"] + ".jsonl")
             return p if os.path.exists(p) else None
@@ -1248,6 +1250,37 @@ def cmd_join(name, kind, want_tty=None):
     print("已接入 agent-room：%s（%s，%s）。之后可以在页面里 @%s。" % (name, kind, tty, name))
 
 
+def cmd_move(name):
+    """把接入的会话转成后台终端里的会话：对话接着原来的，页面上可以直接按键选择。要先退出原来终端里的 CLI。"""
+    reg = load_registry()
+    a = next((x for x in reg if x["name"] == name), None)
+    if not a:
+        sys.exit("没有叫 %s 的 agent" % name)
+    if not a.get("tty"):
+        sys.exit("%s 已经在后台终端里了，不用转" % name)
+    if not os.path.exists(a.get("transcript") or ""):
+        sys.exit("找不到 %s 的会话记录，没法接着原来的对话" % name)
+    if tty_alive(a):
+        sys.exit("先退出 %s 终端里的 %s（等它手上的活干完，输入 /quit 或按两次 Ctrl+C），再运行一次这条命令。\n"
+                 "同一个会话不能同时开两份。" % (name, "Claude Code" if a["kind"] == "claude" else "Codex"))
+    new = {k: v for k, v in a.items() if k != "tty"}
+    new["tmux"] = "room-" + secrets.token_hex(4)
+    if a["kind"] == "claude":
+        new["session_id"] = os.path.basename(a["transcript"])[:-len(".jsonl")]
+        # 恢复 Claude Code 的会话要回到它最初启动的目录
+        with open(a["transcript"], encoding="utf-8", errors="replace") as f:
+            for _, line in zip(range(200), f):
+                m = re.search(r'"cwd":"((?:[^"\\]|\\.)*)"', line)
+                if m:
+                    new["cwd"] = json.loads('"%s"' % m.group(1))
+                    break
+    err = TmuxBackend().restart(dict(new, alive=False))
+    if err:
+        sys.exit("没转成功：%s。登记没有改动，可以在原来的终端里重新打开它" % err)
+    save_registry([new if x["name"] == name else x for x in reg])
+    print("已把 %s 转到后台终端，对话接着原来的。页面上点「打开它的终端」可以看到它。" % name)
+
+
 def cmd_remote(action):
     """开关手机等其他设备的访问。只接受内网地址，并且要输入口令。"""
     c = load_remote()
@@ -1286,11 +1319,15 @@ def main():
     j.add_argument("name")
     j.add_argument("--kind", choices=["claude", "codex"])
     j.add_argument("--tty", help="有多个同类会话时，指定是哪个终端，例如 ttys003")
+    mv = sub.add_parser("move", help="把接入的会话转到后台终端，页面上就能直接按键选择")
+    mv.add_argument("name")
     r = sub.add_parser("remote", help="开关手机等其他设备的访问")
     r.add_argument("action", nargs="?", default="status", choices=["on", "off", "status", "reset"])
     args = ap.parse_args()
     if args.cmd == "remote":
         return cmd_remote(args.action)
+    if args.cmd == "move":
+        return cmd_move(args.name)
     if args.cmd == "add":
         return cmd_add(args.name, args.kind, args.dir)
     if args.cmd == "join":
