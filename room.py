@@ -508,11 +508,25 @@ return "none"
                     return True
             return "typed"      # 字打进去了，但没看到它被提交
         buf = a["tmux"] + "-buf"
-        sh("tmux", "load-buffer", "-b", buf, "-", data=text)
+        # 结尾补一个空格：消息以 @名字 结尾时 CLI 会弹出选人/选文件的列表，这时回车是选中列表项而不是提交
+        sh("tmux", "load-buffer", "-b", buf, "-", data=text.rstrip() + " ")
         code, _ = sh("tmux", "paste-buffer", "-p", "-d", "-b", buf, "-t", a["tmux"])
-        time.sleep(0.4)
-        sh("tmux", "send-keys", "-t", a["tmux"], "Enter")
-        return code == 0
+        if code != 0:
+            return False
+        tail = re.sub(r"\s+", "", text)[-12:]
+
+        def typed():        # 消息还留在输入框里：输入框是屏幕最下面两条横线之间的部分
+            _, pane = sh("tmux", "capture-pane", "-p", "-t", a["tmux"])
+            lines = pane.split("\n")
+            bars = [i for i, l in enumerate(lines) if l.count("─") >= 20]
+            return len(bars) >= 2 and tail in re.sub(r"\s+", "", "".join(lines[bars[-2] + 1:bars[-1]]))
+        for _ in range(3):
+            time.sleep(0.4)
+            sh("tmux", "send-keys", "-t", a["tmux"], "Enter")
+            time.sleep(1.2)
+            if a["kind"] != "claude" or not typed():
+                return True
+        return "typed"      # 字打进去了，但没看到它被提交
 
 
 # ---------- 后端：演示数据 ----------
