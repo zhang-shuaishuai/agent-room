@@ -626,6 +626,7 @@ class Hub:
         self.b = backend
         self.lock = threading.RLock()
         self.rooms = {}       # id -> room
+        self.done = {}        # agent -> 它的最终回复已经处理到第几条
         self.waiting = {}     # agent -> {queue 每次发送所在的会话, base 已同步到第几条最终回复, got 收到几条, last 最近一条的时间}
         self.allow = False
         self.status = {}
@@ -664,15 +665,18 @@ class Hub:
             names = [a["name"] for a in agents]
             found = {}     # 会话 -> {title, users: {编号: 消息}, replies: [消息], seen: {agent: 它最后一次收发的时间}}
             for a in agents:
-                n, cur, open_rid = a["name"], None, None
+                n, cur, open_rid, own = a["name"], None, None, False
                 for role, text, ts in streams[n]:
                     t = epoch(ts)
                     if role == "user":
                         text = text.replace(JOINED, "\n")
                         m = MARK_RE.match(text)
-                        if not m:              # 直接在终端里说的话，不属于页面
-                            cur = None
+                        if not m:              # 直接在终端里说的话不显示，它的回复进单聊；接入页面之前的不算
+                            cur, own, open_rid = ("dm:" + n if t >= a.get("started", 0) else None), True, None
+                            if cur:
+                                found.setdefault(cur, {"title": "", "users": {}, "replies": [], "seen": {}})
                             continue
+                        own = False
                         cur = open_rid = "dm:" + n if m.group(1) == "dm" else m.group(1)
                         f = found.setdefault(cur, {"title": "", "users": {}, "replies": [], "seen": {}})
                         f["seen"][n] = t
@@ -686,7 +690,8 @@ class Hub:
                             f["users"][k] = {"n": k, "from": "user", "text": body, "t": t}
                     elif cur:
                         found[cur]["replies"].append({"from": n, "text": text, "t": t})
-                        found[cur]["seen"][n] = t
+                        if not own:
+                            found[cur]["seen"][n] = t
                         open_rid = None
                 if open_rid and a["alive"] and self.b.status(a) in ("busy", "needs_you"):     # 重启时它还在回这条，或停在确认框上
                     self.waiting[n] = {"queue": [open_rid], "base": len(self.b.read(a)[1]), "got": 0, "last": time.time()}
@@ -717,6 +722,18 @@ class Hub:
         room["msgs"].append(m)
         return m
 
+    def _own(self, a, finals=None):
+        """没有会话在等它时，它给出的最终回复（定时任务触发的、直接在终端里问出来的）放进它的单聊。"""
+        n = a["name"]
+        if finals is None:
+            _, finals = self.b.read(a)
+        done = self.done.get(n)
+        if done is None or done > len(finals):      # 第一次见到它，或记录文件换了：已有的不补
+            done = len(finals)
+        for reply in finals[done:]:
+            self._post(self._dm(n), n, [], reply)
+        self.done[n] = len(finals)
+
     def _deliver(self, room, agent, lead, text, mid, kind="u"):
         """把 agent 在这个会话里没看过的内容 + 这次的话，送进它的终端。开头带标记，重启后靠它还原聊天记录。
         lead 是一句很短的来源说明，比如 "用户远程发来"；text 是正文。"""
@@ -745,6 +762,7 @@ class Hub:
         if w:               # 它还没回完又来一条（可以来自别的会话）：照送，由 CLI 自己决定排队还是合并
             w["queue"].append(room["id"])
         else:
+            self._own(agent, finals)
             self.waiting[name] = {"queue": [room["id"]], "base": len(finals), "got": 0, "last": time.time()}
 
         def push(text="\n".join(parts)):      # 送进终端要一两秒，放到后台，页面不用等
@@ -865,13 +883,14 @@ class Hub:
                 return "没有这个 agent"
             self.b.close(a)
             self.waiting.pop(name, None)
+            self.done.pop(name, None)
             self.rooms.pop("dm:" + name, None)
             shutil.rmtree(upload_dir("dm:" + name), ignore_errors=True)
             for r in self.rooms.values():
                 r["pending"] = [p for p in r["pending"] if name not in (p["from"], p["to"])]
                 if name in r["cursor"]:
                     del r["cursor"][name]
-                    self._post(r, "system", [], "%s 已关闭，退出了群聊" % name)
+                    self._post(r, "system", [], "%s 已停止，退出了群聊" % name)
             return None
 
     def restart_agent(self, name):
@@ -918,6 +937,7 @@ class Hub:
                 n = a["name"]
                 self.status[n] = self.b.status(a)
                 if n not in self.waiting:
+                    self._own(a)
                     continue
                 if not a["alive"]:
                     for rid in dict.fromkeys(self.waiting.pop(n)["queue"]):
@@ -957,6 +977,7 @@ class Hub:
                     w["last"] = time.time()
                     for rid in dict.fromkeys(w["queue"]):
                         publish(rid, reply)
+                self.done[n] = w["base"]
                 # 回复数够了就结束；合并成一轮时回复会少于发送数，它空闲并安静一会儿后也结束
                 quiet = self.status[n] == "idle" and time.time() - w["last"] > 8
                 if w["got"] >= len(w["queue"]) or (w["got"] >= 1 and quiet):
