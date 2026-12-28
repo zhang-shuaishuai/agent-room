@@ -427,7 +427,7 @@ function renderAtts() {
 // 地址里记着当前会话，刷新后还在原处
 let S = null, cur = "", lastKey = "", popIdx = 0, popItems = [], seen = null;     // cur 为空 = 主页；刷新后总是回主页
 let bootId = null;
-const unread = r => seen ? r.msgs.slice(seen[r.id] || 0).filter(m => m.from !== "user" && m.from !== "system").length : 0;
+const unread = r => seen ? r.msgs.filter(m => m.id >= (seen[r.id] || 0) && m.from !== "user" && m.from !== "system").length : 0;
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const idx = name => Math.max(0, S.agents.findIndex(a => a.name === name));
@@ -693,11 +693,17 @@ function preview(r) {
 }
 
 // 最近有消息的排前面；没聊过的保持原来的顺序排在后面
+const msgCount = r => (r && r.msgs.length ? r.msgs[r.msgs.length - 1].id + 1 : 0);     // 服务只发最近 300 条，条数按最后一条的编号算
 const lastT = r => (r && r.msgs.length ? r.msgs[r.msgs.length - 1].t : 0);
 const dmRoom = a => S.rooms.find(x => x.id === "dm:" + a.name);
 const recentGroups = () => S.rooms.filter(r => r.kind === "group").sort((x, y) => lastT(y) - lastT(x));
 const recentAgents = () => S.agents.slice().sort((x, y) => lastT(dmRoom(y)) - lastT(dmRoom(x)));
+let sideKey = "";
 function renderSide() {
+  // 没变化就不重画：重画会换掉按钮，鼠标正好按在上面时这次点击就丢了
+  const key = JSON.stringify([cur, seen, S.rooms.map(r => [r.id, r.title, msgCount(r), r.pending.length, r.members]), S.agents.map(a => [a.name, a.status, a.kind])]);
+  if (key === sideKey) return;
+  sideKey = key;
   const c = $("convs"); c.replaceChildren();
   const sect = (label, title, onAdd) => {
     const s = el("div", "sect"); s.append(el("span", null, label));
@@ -751,7 +757,7 @@ function newAgent() { if (agentKind() === "join") document.querySelector("input[
 function newGroup() { $("gt").value = ""; $("dlgGroup").showModal(); }
 
 function renderHome(list, top) {
-  const key = "home" + JSON.stringify([S.agents.map(a => [a.name, a.status]), S.rooms.map(r => [r.id, r.title, r.msgs.length, r.pending.length, r.members])]);
+  const key = "home" + JSON.stringify([S.agents.map(a => [a.name, a.status]), S.rooms.map(r => [r.id, r.title, msgCount(r), r.pending.length, r.members])]);
   if (key === lastKey) return;
   lastKey = key; list.replaceChildren(); top.replaceChildren();
   const h = el("div", "home"), groups = recentGroups();
@@ -833,7 +839,7 @@ function renderMain() {
   if (!r) { renderHome(list, top); shownRoom = ""; syncLatest(); return; }
   // 只看和这个会话有关的 agent：别的对话来消息时不重画，正在看的位置不会动
   const mine = S.agents.filter(a => a.ins.includes(cur) || (r.kind === "group" ? r.members.includes(a.name) : a.name === r.title));
-  const key = JSON.stringify([cur, r.msgs.length, r.pending, r.members, r.relays, S.agents.length, mine.map(a => [a.name, a.status, a.ins.includes(cur), a.model, a.keys, a.joined])]);
+  const key = JSON.stringify([cur, msgCount(r), r.pending, r.members, r.relays, S.agents.length, mine.map(a => [a.name, a.status, a.ins.includes(cur), a.model, a.keys, a.joined])]);
   if (key === lastKey) return;
   lastKey = key;
   const at = main.scrollTop;
@@ -919,20 +925,26 @@ function renderMain() {
   });
   if (stick) main.scrollTop = main.scrollHeight;
   else main.scrollTop = at;      // 重画后放回原来看的位置
-  if (!stick && r.msgs.length > shownMsgs && shownRoom === cur) newBelow = true;     // 翻上去看的时候来了新消息
-  shownMsgs = r.msgs.length; shownRoom = cur;
+  if (!stick && msgCount(r) > shownMsgs && shownRoom === cur) newBelow = true;     // 翻上去看的时候来了新消息
+  shownMsgs = msgCount(r); shownRoom = cur;
   syncLatest();
 }
 
+// 鼠标或手指按下期间不重画，松开后补上：不然按下和松开之间按钮被换掉，点击会丢，拖选的文字也会丢
+let pressing = false, renderLate = false;
+const release = () => { pressing = false; if (renderLate) { renderLate = false; setTimeout(render, 60); } };
+addEventListener("pointerdown", () => { pressing = true; }, true);
+["pointerup", "pointercancel", "blur"].forEach(e => addEventListener(e, release, true));
 function render() {
   if (!S) return;
+  if (pressing) { renderLate = true; return; }
   if (!room()) cur = "";
   document.body.classList.toggle("athome", !cur);
   // 第一次拿到完整记录时，现有消息都算已读。服务重启后记录要过几秒才还原完，等还原完再算，
   // 不然还原出来的旧消息会全被当成新消息
   if (S.boot !== bootId) { bootId = S.boot; seen = null; }
-  if (!seen && S.ready) { seen = {}; S.rooms.forEach(r => seen[r.id] = r.msgs.length); }
-  if (seen && !document.hidden && room()) seen[cur] = room().msgs.length;
+  if (!seen && S.ready) { seen = {}; S.rooms.forEach(r => seen[r.id] = msgCount(r)); }
+  if (seen && !document.hidden && room()) seen[cur] = msgCount(room());
   if (S.ui) { if (!uiVer) uiVer = S.ui; $("newer").classList.toggle("show", S.ui !== uiVer); }     // 页面文件改过了：提示刷新，不自动刷，免得丢掉正在打的字
   renderSide(); renderMain(); syncScreens(); renderQuote();
   $("allow").checked = S.allow;
