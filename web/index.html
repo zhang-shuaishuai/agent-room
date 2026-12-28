@@ -121,6 +121,13 @@
   .bubble { background: var(--bubble); border: 1px solid var(--line); border-radius: 16px 16px 16px 5px; padding: 9px 14px;
             white-space: pre-wrap; word-break: break-word; box-shadow: var(--shadow); }
   .line.me .bubble { background: var(--mine); border-color: var(--mine-line); border-radius: 16px 16px 5px 16px; box-shadow: none; }
+  /* 往上翻消息时出现的一小行字，点一下回到最新 */
+  .tolatest { position: absolute; left: 50%; bottom: calc(100% + 6px); transform: translateX(-50%); z-index: 3; display: none; border: 1px solid var(--line);
+              background: var(--panel); color: var(--dim); font: inherit; font-size: 12px; line-height: 1; padding: 6px 12px; border-radius: 999px;
+              cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.06); white-space: nowrap; }
+  .tolatest.show { display: block; }
+  .tolatest:hover { color: var(--ink); }
+  .tolatest.new { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
   .at { color: var(--accent); font-weight: 500; }
   /* agent 回复的排版：字号不放大，靠字重、间距和细线区分层次 */
   .bubble.rich { white-space: normal; max-width: 100%; min-width: 0; }      /* 代码块和表格太宽时在气泡里横向滚动，不把气泡撑出屏幕 */
@@ -375,6 +382,7 @@
   <div id="main"><div id="list"></div></div>
   <footer>
     <div class="composer">
+      <button class="tolatest" id="tolatest">↓ 回到最新</button>
       <div class="pop" id="pop"></div>
       <div class="box">
         <div class="qchip" id="qchip"></div>
@@ -772,14 +780,24 @@ function cmdRow(what, text) {
   return d;
 }
 
+let newBelow = false, shownMsgs = 0, shownRoom = "";
+function syncLatest() {       // 离底部超过大半屏才显示「回到最新」
+  const main = $("main"), away = main.scrollHeight - main.scrollTop - main.clientHeight, b = $("tolatest");
+  if (away < 80) newBelow = false;
+  b.classList.toggle("show", !!cur && away > 300);
+  b.classList.toggle("new", newBelow);
+  b.textContent = newBelow ? "↓ 有新消息" : "↓ 回到最新";
+}
+$("main").addEventListener("scroll", syncLatest, { passive: true });
+$("tolatest").onclick = () => { const main = $("main"); main.scrollTo({ top: main.scrollHeight, behavior: "smooth" }); };
 function renderMain() {
   const r = room(), list = $("list"), main = $("main"), top = $("top");
   $("input").disabled = $("send").disabled = !r;
-  if (!r) { renderHome(list, top); return; }
+  if (!r) { renderHome(list, top); shownRoom = ""; syncLatest(); return; }
   const key = JSON.stringify([cur, r.msgs.length, r.pending, r.members, r.relays, S.agents.map(a => [a.name, a.status, a.ins])]);
   if (key === lastKey) return;
   lastKey = key;
-  const stick = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
+  const stick = shownRoom !== cur || main.scrollHeight - main.scrollTop - main.clientHeight < 80;      // 刚点进一个会话：直接到最新
   list.replaceChildren(); top.replaceChildren();
   const head = el("div", "head"), title = el("div", "title"), sub = el("div", "sub"); head.append(title, sub);
   const here = S.agents.filter(a => a.ins.includes(cur));
@@ -859,6 +877,9 @@ function renderMain() {
     d.append(y, n); list.append(d);
   });
   if (stick) main.scrollTop = main.scrollHeight;
+  else if (r.msgs.length > shownMsgs && shownRoom === cur) newBelow = true;     // 翻上去看的时候来了新消息
+  shownMsgs = r.msgs.length; shownRoom = cur;
+  syncLatest();
 }
 
 function render() {
