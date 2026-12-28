@@ -851,6 +851,17 @@ function renderMain() {
   if (r.kind === "group") {
     top.append(backBtn(), avatar("__group"), head);
     title.textContent = r.title;
+    const gid = r.id, row = el("div", "trow"), more = el("button", "more", "⋯");
+    const del = async () => {
+      if (!await ask("删除群聊「" + r.title + "」？", "群会从列表里消失，聊天内容不再显示。\n里面的 agent 和它们的单聊不受影响。", "删除", true)) return;
+      const x = await post("/api/group_del", { room: gid }); $("err").textContent = x.error || "";
+      if (!x.error && cur === gid) cur = "";
+      lastKey = ""; refresh();
+    };
+    more.title = "更多操作"; more.setAttribute("aria-label", "更多操作");
+    more.onclick = (e) => { e.stopPropagation(); openMenu(more, [["删除群聊", del, true]]); };
+    window.__ask = del;
+    title.replaceWith(row); row.append(title, more);
     sub.textContent = (r.members.length + 1) + " 人 · 我" + r.members.map(n => "、" + n).join("") + " · 群里只同步最终结果";
     $("input").placeholder = S.agents.length ? "输入 @ 选一个 agent，它会带着群里的上下文回复" : "先在左侧新建一个 agent";
     if (!r.msgs.length) { const e = el("div", "empty"); e.append(el("b", null, "群里现在只有你"), "输入 @ 把一个 agent 拉进来。\n它能看到进群前的聊天记录，只把最终结果发到群里。"); list.append(e); }

@@ -647,6 +647,7 @@ class Hub:
         self.lock = threading.RLock()
         self.rooms = {}       # id -> room
         self.done = {}        # agent -> 它的最终回复已经处理到第几条
+        self.gone = set()     # 删掉的群的编号：重启后不再从对话记录里还原，编号也不再用
         self.waiting = {}     # agent -> {queue 每次发送所在的会话, base 已同步到第几条最终回复, got 收到几条, last 最近一条的时间}
         self.allow = False
         self.status = {}
@@ -665,16 +666,32 @@ class Hub:
             return
         os.makedirs(CONF, exist_ok=True)
         with open(GROUPS, "w") as f:
-            json.dump([{"id": r["id"], "title": r["title"]} for r in self.rooms.values() if r["kind"] == "group"],
-                      f, ensure_ascii=False, indent=1)
+            json.dump([{"id": r["id"], "title": r["title"]} for r in self.rooms.values() if r["kind"] == "group"]
+                      + [{"id": g, "gone": True} for g in sorted(self.gone)], f, ensure_ascii=False, indent=1)
 
     def new_group(self, title):
         with self.lock:
-            n = 1 + max([int(r["id"][1:]) for r in self.rooms.values() if re.fullmatch(r"g\d+", r["id"])] or [0])
+            n = 1 + max([int(x[1:]) for x in list(self.rooms) + list(self.gone) if re.fullmatch(r"g\d+", x)] or [0])
             title = re.sub(r"[|\[\]\n]", " ", title).strip() or "群聊 %d" % n
             rid = self._room("g%d" % n, "group", title)["id"]
             self._save_groups()
             return rid
+
+    def del_group(self, rid):
+        """删掉一个群。agent、它们的单聊、各自终端里的对话记录都不动。"""
+        with self.lock:
+            room = self.rooms.get(rid)
+            if not room or room["kind"] != "group":
+                return "没有这个群"
+            del self.rooms[rid]
+            self.gone.add(rid)
+            shutil.rmtree(upload_dir(rid), ignore_errors=True)
+            for n, w in list(self.waiting.items()):      # 还在等的回复不用再往这个群里放
+                w["queue"] = [x for x in w["queue"] if x != rid]
+                if not w["queue"]:
+                    del self.waiting[n]
+            self._save_groups()
+            return None
 
     def restore(self):
         """启动时从各 agent 自己的对话记录里，把单聊和群聊还原出来。页面不另存历史。"""
@@ -682,7 +699,9 @@ class Hub:
         streams = {a["name"]: self.b.stream(a) for a in agents}     # 大文件第一次读要几秒，不占着锁
         with self.lock:
             for g in load_groups():
-                if g["id"] not in self.rooms:
+                if g.get("gone"):
+                    self.gone.add(g["id"])
+                elif g["id"] not in self.rooms:
                     self._room(g["id"], "group", g["title"])
             names = [a["name"] for a in agents]
             found = {}     # 会话 -> {title, users: {编号: 消息}, replies: [消息], seen: {agent: 它最后一次收发的时间}}
@@ -718,6 +737,8 @@ class Hub:
                 if open_rid and a["alive"] and self.b.status(a) in ("busy", "needs_you"):     # 重启时它还在回这条，或停在确认框上
                     self.waiting[n] = {"queue": [open_rid], "base": len(self.b.read(a)[1]), "got": 0, "last": time.time()}
             for rid, f in found.items():
+                if rid in self.gone:
+                    continue
                 if rid.startswith("dm:"):
                     if rid[3:] not in names:
                         continue
@@ -1323,6 +1344,9 @@ def serve(room, port, token, open_browser):
             elif self.path == "/api/relay_cancel":
                 room.cancel_relay(str(d.get("room")), str(d.get("id")))
                 self._json({"ok": True})
+            elif self.path == "/api/group_del":
+                err = room.del_group(str(d.get("room")))
+                self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
             elif self.path == "/api/group":
                 self._json({"ok": True, "id": room.new_group(str(d.get("title", "")).strip()[:30])})
             else:
