@@ -942,13 +942,14 @@ function renderMain() {
 }
 
 // 鼠标或手指按下期间不重画，松开后补上：不然按下和松开之间按钮被换掉，点击会丢，拖选的文字也会丢
-let pressing = false, renderLate = false;
-const release = () => { pressing = false; if (renderLate) { renderLate = false; setTimeout(render, 60); } };
-addEventListener("pointerdown", () => { pressing = true; }, true);
-["pointerup", "pointercancel", "blur"].forEach(e => addEventListener(e, release, true));
+// 有的控件（下拉框）按下后不会给松开的信号，所以最多只等 1.5 秒
+let pressAt = 0, renderLate = false;
+const release = () => { pressAt = 0; if (renderLate) { renderLate = false; setTimeout(render, 60); } };
+addEventListener("pointerdown", () => { pressAt = Date.now(); }, true);
+["pointerup", "pointercancel", "blur", "change"].forEach(e => addEventListener(e, release, true));
 function render() {
   if (!S) return;
-  if (pressing) { renderLate = true; return; }
+  if (Date.now() - pressAt < 1500) { renderLate = true; return; }
   if (!room()) cur = "";
   document.body.classList.toggle("athome", !cur);
   // 第一次拿到完整记录时，现有消息都算已读。服务重启后记录要过几秒才还原完，等还原完再算，
