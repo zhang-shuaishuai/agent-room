@@ -365,7 +365,7 @@
   <h3>状态</h3>
   <ul>
     <li>红色「!」：它在终端里等你选择或确认。对话里会显示它的屏幕，用 ↑ ↓ 回车 取消 来操作；想说别的就先取消再发消息。接入的会话要去它的终端处理。</li>
-    <li>「关闭」会结束它的进程。接入的会话只能「移除」，终端里的它不受影响。</li>
+    <li>名字后面的「⋯」里：「停止并移除」会结束它的进程并从列表里去掉，对话记录还在电脑上。接入的会话只能「从页面移除」，终端里的它不受影响。</li>
   </ul>
 </dialog>
 
@@ -819,8 +819,8 @@ function renderMain() {
       const call = (path) => async () => { const x = await post(path, { name: a.name }); $("err").textContent = x.error || ""; lastKey = ""; refresh(); };
       if (a.status === "offline" && !a.joined) act("重新启动", call("/api/restart"));
       else if (!S.demo && !S.remote) act("打开它的终端", call("/api/open"));
-      if (a.joined) act("移除", () => { if (confirm("把 " + a.name + " 从页面移除？\n它是接入的会话，终端里的它不受影响。")) call("/api/close")(); }, true);
-      else act("关闭", () => { if (confirm("关闭 " + a.name + "？\n会结束它的终端进程，并从列表里移除。")) call("/api/close")(); }, true);
+      if (a.joined) act("从页面移除", () => { if (confirm("把 " + a.name + " 从页面移除？\n它是接入的会话，终端里的它不受影响。")) call("/api/close")(); }, true);
+      else act("停止并移除", () => { if (confirm("停止并移除 " + a.name + "？\n它的终端进程会停止，并从列表里移除。\n对话记录还在电脑上。")) call("/api/close")(); }, true);
       const row = el("div", "trow"), more = el("button", "more", "⋯");
       more.title = "更多操作"; more.setAttribute("aria-label", "更多操作");
       more.onclick = (e) => { e.stopPropagation(); openMenu(more, items); };
