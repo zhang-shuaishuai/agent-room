@@ -953,7 +953,11 @@ function render() {
 async function refresh() {
   try {
     const first = !S;
-    S = await (await fetch("/api/state")).json(); render();
+    // 告诉服务每个会话手上有几条：没变的它就不再传消息内容
+    const old = S, have = old ? "?have=" + encodeURIComponent(JSON.stringify({ boot: old.boot, n: Object.fromEntries(old.rooms.map(r => [r.id, msgCount(r)])) })) : "";
+    const next = await (await fetch("/api/state" + have)).json();
+    for (const r of next.rooms) if (r.same) r.msgs = old.rooms.find(x => x.id === r.id).msgs;
+    S = next; render();
     if (first && location.hash === "#help") $("helpBtn").click();
     if (first && (location.hash === "#new" || location.hash === "#join")) {      // 地址后面加 #new / #join 直接打开新建弹窗
       newAgent();

@@ -7,7 +7,7 @@
   python3 room.py                                         启动页面服务
   python3 room.py --demo                                  用演示数据启动页面
 """
-import argparse, datetime, glob, hashlib, hmac, ipaddress, json, mimetypes, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.parse, uuid, webbrowser
+import argparse, datetime, glob, gzip, hashlib, hmac, ipaddress, json, mimetypes, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.parse, uuid, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOME = os.path.expanduser("~")
@@ -1043,8 +1043,13 @@ class Hub:
                     if relay["wait"] is None and relay["i"] < len(relay["order"]):
                         self._advance(room, relay, amap)
 
-    def state(self):
+    def state(self, have=None):
+        """have: 页面手上已有的 {boot, n: {会话: 条数}}。条数没变的会话不再传消息内容，页面沿用自己手上的。"""
         with self.lock:
+            had = have["n"] if isinstance(have, dict) and have.get("boot") == self.boot and isinstance(have.get("n"), dict) else {}
+
+            def msgs(r):
+                return {"same": True} if r["msgs"] and had.get(r["id"]) == len(r["msgs"]) else {"msgs": r["msgs"][-300:]}
             agents = self.b.agents()
             for a in agents:
                 self._dm(a["name"])
@@ -1064,7 +1069,7 @@ class Hub:
                             "screen": self.b.screens.get(a["name"], "") if st(a) == "needs_you" else "",
                             "keys": self.b.can_key(a),
                             "ins": (self.waiting.get(a["name"]) or {}).get("queue", [])} for a in agents],
-                "rooms": [{"id": r["id"], "kind": r["kind"], "title": r["title"], "msgs": r["msgs"][-300:],
+                "rooms": [{"id": r["id"], "kind": r["kind"], "title": r["title"], **msgs(r),
                            "pending": r["pending"], "members": list(r["cursor"]),
                            "relays": [{"id": x["id"], "wait": x["wait"], "next": x["order"][x["i"]:]}
                                       for x in r["relays"] if x["i"] < len(x["order"])]}
@@ -1092,6 +1097,9 @@ def serve(room, port, token, open_browser):
         def _json(self, obj, code=200):
             body = json.dumps(obj, ensure_ascii=False).encode()
             self.send_response(code)
+            if len(body) > 2000 and "gzip" in self.headers.get("Accept-Encoding", ""):
+                body = gzip.compress(body, 5)
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -1208,8 +1216,12 @@ def serve(room, port, token, open_browser):
                 self.send_header("Content-Length", str(len(html)))
                 self.end_headers()
                 self.wfile.write(html)
-            elif self.path == "/api/state":
-                self._json(dict(room.state(), remote=who == "remote"))
+            elif self.path.split("?")[0] == "/api/state":
+                try:
+                    have = json.loads(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("have", ["null"])[0])
+                except Exception:
+                    have = None
+                self._json(dict(room.state(have), remote=who == "remote"))
             elif self.path.startswith("/upload/"):     # 页面里点开看粘贴过的图片
                 m = re.fullmatch(r"/upload/([0-9a-f]{12})/([0-9a-f-]+\.(png|jpg|gif|webp))", self.path)
                 f = os.path.join(UPLOADS, m.group(1), m.group(2)) if m else ""
