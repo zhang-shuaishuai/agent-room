@@ -93,12 +93,21 @@
 
   /* ---- 右侧 ---- */
   section { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .top { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); min-height: 62px;
-         padding: 12px max(24px, calc((100% - 820px) / 2)); }      /* 和下面的消息列同宽并对齐，宽屏上按钮不会跑到最右边 */
+  .top { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); padding: 12px 24px; min-height: 62px; }
   .top .head { flex: 1; min-width: 0; }
   .top .title { font: 500 17px/1.4 var(--serif); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .top .sub { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .acts2 { flex: none; display: flex; gap: 14px; align-items: center; }
+  .trow { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .more { flex: none; border: 0; background: none; cursor: pointer; color: var(--dim); width: 28px; height: 24px; border-radius: 7px;
+          font-size: 18px; line-height: 24px; padding: 0; letter-spacing: 1px; display: grid; place-items: center; }
+  .more:hover, .more.on { background: var(--hover); color: var(--ink); }
+  .menu { position: fixed; z-index: 30; display: none; min-width: 168px; background: var(--panel); border: 1px solid var(--line);
+          border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.14); padding: 5px; }
+  .menu.show { display: block; }
+  .menu button { display: block; width: 100%; border: 0; background: none; text-align: left; font: inherit; font-size: 13.5px; color: var(--ink);
+                 padding: 8px 10px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
+  .menu button:hover { background: var(--hover); }
+  .menu button.danger { color: #c0553f; }
   .link { border: 0; background: none; color: var(--accent); font-size: 13px; cursor: pointer; padding: 4px 0; white-space: nowrap; }
   .link:hover { text-decoration: underline; }
   #main { flex: 1; overflow-y: auto; padding: 22px 24px 8px; }
@@ -262,7 +271,7 @@
     dialog, #dlgHelp { width: 92vw; max-height: 86dvh; overflow-y: auto; }
     .conv { padding: 12px 12px; }
     .pic img { max-width: 56vw; }
-    .acts2 { gap: 10px; } .seg { gap: 6px; } .seg label { padding: 10px 6px; font-size: 14px; }
+    .menu button { padding: 11px 12px; font-size: 15px; } .more { width: 34px; height: 30px; } .seg { gap: 6px; } .seg label { padding: 10px 6px; font-size: 14px; }
     .qchip, .quote { font-size: 12px; }
   }
 </style>
@@ -278,6 +287,7 @@
   </div>
 </aside>
 
+<div class="menu" id="menu"></div>
 <button class="newer" id="newer" onclick="location.reload()">页面有更新，点这里刷新</button>
 <div class="viewer" id="viewer"><button aria-label="关闭">×</button><img alt=""></div>
 <dialog id="dlgAgent">
@@ -393,6 +403,18 @@ function avatar(name, cls, status) {
   return a;
 }
 
+function openMenu(btn, items) {      // 「⋯」菜单：贴着按钮下方弹出，点别处或按 Esc 关闭
+  const m = $("menu"), r = btn.getBoundingClientRect();
+  if (m.classList.contains("show")) return closeMenu();
+  m.replaceChildren();
+  items.forEach(([label, fn, danger]) => { const b = el("button", danger ? "danger" : null, label); b.onclick = () => { closeMenu(); fn(); }; m.append(b); });
+  m.classList.add("show");
+  m.style.top = (r.bottom + 6) + "px";
+  m.style.left = Math.max(8, Math.min(r.left, window.innerWidth - m.offsetWidth - 8)) + "px";
+}
+function closeMenu() { $("menu").classList.remove("show"); }
+document.addEventListener("click", e => { if (!e.target.closest("#menu")) closeMenu(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenu(); });
 function viewImage(src) { const v = $("viewer"); v.querySelector("img").src = src; v.classList.add("show"); }
 function closeImage() { $("viewer").classList.remove("show"); }
 $("viewer").onclick = closeImage;        // 点任意位置、点 ×、按 Esc 都能关
@@ -636,13 +658,17 @@ function renderMain() {
     title.textContent = r.title;
     if (a) {
       sub.append(a.kind === "claude" ? "Claude Code" : "Codex", a.model ? " · " + a.model : "", el("span", "wide", " · " + a.cwd), " · " + (LABEL[a.status] || a.status));
-      const acts = el("div", "acts2"); top.append(acts);      // 操作放在右侧单独一块，窄屏上不会被挤掉
-      const act = (label, fn) => { const o = el("button", "link", label); o.onclick = fn; acts.append(o); };
+      // 操作不常用，收进名字后面的「⋯」里
+      const items = [], act = (label, fn, danger) => items.push([label, fn, danger]);
       const call = (path) => async () => { const x = await post(path, { name: a.name }); $("err").textContent = x.error || ""; lastKey = ""; refresh(); };
       if (a.status === "offline" && !a.joined) act("重新启动", call("/api/restart"));
       else if (!S.demo && !S.remote) act("打开它的终端", call("/api/open"));
-      if (a.joined) act("移除", () => { if (confirm("把 " + a.name + " 从页面移除？\n它是接入的会话，终端里的它不受影响。")) call("/api/close")(); });
-      else act("关闭", () => { if (confirm("关闭 " + a.name + "？\n会结束它的终端进程，并从列表里移除。")) call("/api/close")(); });
+      if (a.joined) act("移除", () => { if (confirm("把 " + a.name + " 从页面移除？\n它是接入的会话，终端里的它不受影响。")) call("/api/close")(); }, true);
+      else act("关闭", () => { if (confirm("关闭 " + a.name + "？\n会结束它的终端进程，并从列表里移除。")) call("/api/close")(); }, true);
+      const row = el("div", "trow"), more = el("button", "more", "⋯");
+      more.title = "更多操作"; more.setAttribute("aria-label", "更多操作");
+      more.onclick = (e) => { e.stopPropagation(); openMenu(more, items); };
+      title.replaceWith(row); row.append(title, more);
     }
     $("input").placeholder = "直接对 " + r.title + " 说话，这里的内容不会进群";
     if (!r.msgs.length) { const e = el("div", "empty"); e.append(el("b", null, "和 " + r.title + " 的单聊"), "这里只有你和它。\n它的具体步骤在自己的终端里，这里只显示最终回复。"); list.append(e); }
@@ -721,6 +747,7 @@ async function refresh() {
       if (location.hash === "#join") { document.querySelector("input[name=kind][value=join]").checked = true; fillModels(); }
     }     // 地址后面加 #help 可以直接打开使用说明
     if (first && location.hash.startsWith("#open=")) openConv(decodeURIComponent(location.hash.slice(6)));
+    if (first && location.hash.startsWith("#menu=")) { openConv(decodeURIComponent(location.hash.slice(6))); document.querySelector(".more")?.click(); }
   } catch (e) {}
 }
 
