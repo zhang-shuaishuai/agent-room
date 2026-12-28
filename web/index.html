@@ -63,7 +63,7 @@
     #main { padding: 14px 12px 4px; }
     .line .col { max-width: 84%; }
     footer { padding: 6px 10px max(10px, env(safe-area-inset-bottom)); }
-    textarea, dialog input[type=text] { font-size: 16px; }     /* 小于 16px 时 iPhone 会自动放大页面 */
+    textarea, dialog input[type=text], dialog select { font-size: 16px; }     /* 小于 16px 时 iPhone 会自动放大页面 */
     dialog, #dlgHelp { width: 92vw; max-height: 86dvh; overflow-y: auto; }
     .conv { padding: 12px 12px; }
     .pic img { max-width: 56vw; }
@@ -218,6 +218,10 @@
   dialog input[type=text] { width: 100%; border: 1px solid var(--line); border-radius: 9px; padding: 8px 11px; font: inherit;
                             background: var(--bg); color: var(--ink); outline: 0; }
   dialog input[type=text]:focus { border-color: var(--accent); }
+  dialog select { width: 100%; border: 1px solid var(--line); border-radius: 9px; padding: 8px 9px; font: inherit; color: var(--ink); background: var(--panel); outline: none; }
+  dialog select:focus { border-color: var(--accent); }
+  dialog label.chk { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--dim); margin-top: 9px; cursor: pointer; }
+  dialog label.chk input { accent-color: var(--accent); margin: 0; }
   .seg { display: flex; gap: 8px; }
   .seg label { flex: 1; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; font-weight: 500; }
   .seg label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
@@ -267,6 +271,10 @@
   <input type="text" id="nm" placeholder="例如 评测" maxlength="24" autocomplete="off">
   <label class="f" for="cwd">工作目录</label>
   <input type="text" id="cwd" autocomplete="off">
+  <label class="f" for="model">模型</label>
+  <select id="model"></select>
+  <input type="text" id="modelOther" placeholder="模型的完整名字" autocomplete="off" autocapitalize="off" spellcheck="false" style="display:none;margin-top:8px">
+  <label class="chk"><input type="checkbox" id="modelDefault">以后新建这类 agent 都默认用这个模型</label>
   <div class="err" id="errAgent"></div>
   <div class="acts"><button class="btn" data-close>取消</button><button class="btn primary" id="createAgent">创建</button></div>
   <div class="join"><b>接入一个正在跑的会话</b>在那个会话的输入框里输入下面这行（名字自己换），它会原地加入，不用退出：<div id="joinCmd"></div></div>
@@ -489,7 +497,20 @@ function renderSide() {
 }
 
 function openConv(id) { cur = id; lastKey = ""; $("err").textContent = ""; render(); $("input").focus(); }
-function newAgent() { $("errAgent").textContent = ""; $("nm").value = ""; if (!$("cwd").value) $("cwd").value = S.home; $("joinCmd").replaceChildren(cmdRow("", "! " + S.cmd + " join 名字")); $("dlgAgent").showModal(); }
+function agentKind() { return document.querySelector("input[name=kind]:checked").value; }
+function fillModels() {       // 模型下拉框跟着选的类型变；默认选中你设过的默认模型
+  const kind = agentKind(), sel = $("model"), def = (S.model_default || {})[kind] || "", list = (S.models || {})[kind] || [];
+  sel.replaceChildren();
+  const opt = (v, t) => { const o = el("option", null, t); o.value = v; sel.append(o); };
+  opt("", "跟随 " + (kind === "claude" ? "Claude Code" : "Codex") + " 自己的默认设置");
+  list.forEach(m => opt(m.id, m.label + "（" + m.id + "）"));
+  if (def && !list.some(m => m.id === def)) opt(def, def);
+  opt("__other", "自己填…");
+  sel.value = def; $("modelOther").value = ""; $("modelDefault").checked = false; sel.onchange();
+}
+$("model").onchange = () => { const o = $("model").value === "__other"; $("modelOther").style.display = o ? "" : "none"; if (o) $("modelOther").focus(); };
+document.querySelectorAll("input[name=kind]").forEach(i => i.onchange = fillModels);
+function newAgent() { fillModels(); $("errAgent").textContent = ""; $("nm").value = ""; if (!$("cwd").value) $("cwd").value = S.home; $("joinCmd").replaceChildren(cmdRow("", "! " + S.cmd + " join 名字")); $("dlgAgent").showModal(); }
 function newGroup() { $("gt").value = ""; $("dlgGroup").showModal(); }
 
 function renderHome(list, top) {
@@ -582,7 +603,7 @@ function renderMain() {
     top.append(backBtn(), avatar(r.title, "", a && a.status), head);
     title.textContent = r.title;
     if (a) {
-      sub.append(a.kind === "claude" ? "Claude Code" : "Codex", el("span", "wide", " · " + a.cwd), " · " + (LABEL[a.status] || a.status));
+      sub.append(a.kind === "claude" ? "Claude Code" : "Codex", a.model ? " · " + a.model : "", el("span", "wide", " · " + a.cwd), " · " + (LABEL[a.status] || a.status));
       const acts = el("div", "acts2"); top.append(acts);      // 操作放在右侧单独一块，窄屏上不会被挤掉
       const act = (label, fn) => { const o = el("button", "link", label); o.onclick = fn; acts.append(o); };
       const call = (path) => async () => { const x = await post(path, { name: a.name }); $("err").textContent = x.error || ""; lastKey = ""; refresh(); };
@@ -711,7 +732,8 @@ document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => b.close
 $("createAgent").onclick = async () => {
   $("createAgent").disabled = true;
   const name = $("nm").value.trim();
-  const r = await post("/api/add", { name, kind: document.querySelector("input[name=kind]:checked").value, cwd: $("cwd").value.trim() });
+  const model = $("model").value === "__other" ? $("modelOther").value.trim() : $("model").value;
+  const r = await post("/api/add", { name, kind: agentKind(), cwd: $("cwd").value.trim(), model, as_default: $("modelDefault").checked });
   $("createAgent").disabled = false;
   if (r.error) { $("errAgent").textContent = r.error; return; }
   $("dlgAgent").close(); cur = "dm:" + name; lastKey = ""; refresh();

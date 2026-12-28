@@ -98,6 +98,49 @@ def save_registry(items):
         json.dump(items, f, ensure_ascii=False, indent=1)
 
 
+SETTINGS = os.path.join(CONF, "settings.json")      # 新建 agent 时的默认模型：{"model": {"claude": "", "codex": ""}}，空 = 跟随 CLI 自己的默认
+MODEL_RE = re.compile(r"[A-Za-z0-9._:\-\[\]]{1,60}")
+
+
+def load_models():
+    try:
+        with open(SETTINGS) as f:
+            m = json.load(f).get("model", {})
+    except Exception:
+        m = {}
+    return {k: m.get(k, "") if MODEL_RE.fullmatch(m.get(k, "") or "") else "" for k in ("claude", "codex")}
+
+
+def save_model(kind, model):
+    m = load_models()
+    m[kind] = model
+    os.makedirs(CONF, exist_ok=True)
+    with open(SETTINGS, "w") as f:
+        json.dump({"model": m}, f, ensure_ascii=False, indent=1)
+
+
+def model_choices():
+    """新建弹窗里可选的模型。不自己维护清单，官方出新模型时不用改这里：
+    Claude Code 用别名，别名永远指向该系列的最新模型；Codex 读它自己定期更新的模型列表。"""
+    out = {"claude": [{"id": "fable[1m]", "label": "Fable 最新版 · 100 万上下文"}, {"id": "fable", "label": "Fable 最新版"},
+                      {"id": "opus", "label": "Opus 最新版"}, {"id": "sonnet", "label": "Sonnet 最新版"},
+                      {"id": "haiku", "label": "Haiku 最新版"}], "codex": []}
+    try:
+        with open(os.path.join(HOME, ".codex", "models_cache.json")) as f:
+            for m in json.load(f).get("models", []):
+                if m.get("visibility") == "list" and MODEL_RE.fullmatch(m.get("slug") or ""):
+                    out["codex"].append({"id": m["slug"], "label": m.get("display_name") or m["slug"]})
+    except Exception:
+        pass
+    return out
+
+
+def model_flag(kind, model):
+    if not model:
+        return ""
+    return (" --model %s" if kind == "claude" else " -m %s") % shlex.quote(model)
+
+
 REMOTE_CONF = os.path.join(CONF, "remote.json")    # 手机等其他设备访问：是否开启、访问口令、已登录的设备
 LOGIN_PAGE = """<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>agent-room</title><style>
@@ -369,8 +412,8 @@ class TmuxBackend:
             return "busy"
         return "idle"
 
-    def add(self, name, kind, cwd):
-        return add_agent(name, kind, cwd)
+    def add(self, name, kind, cwd, model=""):
+        return add_agent(name, kind, cwd, model)
 
     KEYS = {"up": "Up", "down": "Down", "enter": "Enter", "esc": "Escape"}
 
@@ -401,6 +444,7 @@ class TmuxBackend:
             p = self._transcript(a)
             m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", p or "")
             cmd = "codex resume %s" % m.group(1) if m else "codex"
+        cmd += model_flag(a["kind"], a.get("model", ""))
         code, _ = sh("tmux", "new-session", "-d", "-s", a["tmux"], "-x", "200", "-y", "50", "-c", a["cwd"], cmd)
         time.sleep(2)
         if code != 0 or sh("tmux", "has-session", "-t", "=" + a["tmux"])[0] != 0:
@@ -491,7 +535,7 @@ class DemoBackend:
         return [{"name": n, "kind": d["kind"], "cwd": d["cwd"], "tmux": "room-" + n, "alive": True}
                 for n, d in self.data.items()]
 
-    def add(self, name, kind, cwd):
+    def add(self, name, kind, cwd, model=""):
         if name in self.data:
             return "已有同名 agent"
         self.data[name] = {"kind": kind, "cwd": cwd, "events": [], "finals": []}
@@ -925,7 +969,7 @@ class Hub:
                 s = self.status.get(n, "idle")
                 return "busy" if n in self.waiting and s == "idle" else s
             return {
-                "agents": [{"name": a["name"], "kind": a["kind"], "cwd": a["cwd"], "tmux": a.get("tmux", ""), "status": st(a), "joined": bool(a.get("tty")),
+                "agents": [{"name": a["name"], "kind": a["kind"], "cwd": a["cwd"], "tmux": a.get("tmux", ""), "model": a.get("model", ""), "status": st(a), "joined": bool(a.get("tty")),
                             "screen": self.b.screens.get(a["name"], "") if st(a) == "needs_you" else "",
                             "keys": self.b.can_key(a),
                             "ins": (self.waiting.get(a["name"]) or {}).get("queue", [])} for a in agents],
@@ -934,6 +978,7 @@ class Hub:
                            "relays": [{"id": x["id"], "wait": x["wait"], "next": x["order"][x["i"]:]}
                                       for x in r["relays"] if x["i"] < len(x["order"])]}
                           for r in self.rooms.values() if r["kind"] == "group" or r["id"][3:] in live],
+                "models": model_choices(), "model_default": load_models(),
                 "allow": self.allow, "max_hops": MAX_HOPS, "boot": self.boot, "ready": self.ready, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
                 "home": os.path.join(HOME, "myprojects") if os.path.isdir(os.path.join(HOME, "myprojects")) else HOME,
             }
@@ -1087,7 +1132,7 @@ def serve(room, port, token, open_browser):
                 err = room.user_send(str(d.get("room", "")), str(d.get("text", "")).strip(), d.get("quote"))
                 self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
             elif self.path == "/api/add":
-                name, kind = str(d.get("name", "")).strip(), d.get("kind")
+                name, kind, model = str(d.get("name", "")).strip(), d.get("kind"), str(d.get("model") or "").strip()
                 cwd = os.path.abspath(os.path.expanduser(str(d.get("cwd") or "~").strip()))
                 if not NAME_RE.fullmatch(name):
                     err = NAME_HINT
@@ -1095,9 +1140,13 @@ def serve(room, port, token, open_browser):
                     err = "类型只能是 claude 或 codex"
                 elif not os.path.isdir(cwd):
                     err = "目录不存在：" + cwd
+                elif model and not MODEL_RE.fullmatch(model):
+                    err = "模型名只能用字母、数字和 . _ - : [ ]"
                 else:
                     with room.lock:
-                        err = room.b.add(name, kind, cwd)
+                        err = room.b.add(name, kind, cwd, model)
+                    if not err and d.get("as_default"):
+                        save_model(kind, model)
                 self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
             elif self.path == "/api/open":
                 a = next((x for x in room.b.agents() if x["name"] == d.get("name")), None)
@@ -1145,27 +1194,30 @@ def serve(room, port, token, open_browser):
     ThreadingHTTPServer(("0.0.0.0" if remote["enabled"] else "127.0.0.1", port), H).serve_forever()
 
 
-def add_agent(name, kind, cwd):
+def add_agent(name, kind, cwd, model=""):
     """在 tmux 里启动一个 agent 并登记。成功返回 None，失败返回原因。"""
     # 后台会话用内部编号命名，名字只用于显示和 @
     tm, sid = "room-" + secrets.token_hex(4), str(uuid.uuid4())
     if any(a["name"] == name for a in load_registry()):
         return "已有同名 agent"
-    cmd = "claude --session-id %s -n %s" % (sid, shlex.quote(name)) if kind == "claude" else "codex"
+    cmd = ("claude --session-id %s -n %s" % (sid, shlex.quote(name)) if kind == "claude" else "codex") + model_flag(kind, model)
     code, _ = sh("tmux", "new-session", "-d", "-s", tm, "-x", "200", "-y", "50", "-c", cwd, cmd)
     if code != 0:
         return "tmux 会话创建失败"
     reg = [a for a in load_registry() if a["name"] != name]
-    reg.append({"name": name, "kind": kind, "tmux": tm, "cwd": cwd, "session_id": sid, "started": time.time()})
+    reg.append({"name": name, "kind": kind, "tmux": tm, "cwd": cwd, "session_id": sid, "started": time.time(), "model": model})
     save_registry(reg)
     return None
 
 
-def cmd_add(name, kind, cwd):
+def cmd_add(name, kind, cwd, model=None):
     if not NAME_RE.fullmatch(name):
         sys.exit(NAME_HINT)
+    model = load_models()[kind] if model is None else model
+    if model and not MODEL_RE.fullmatch(model):
+        sys.exit("模型名只能用字母、数字和 . _ - : [ ]")
     cwd = os.path.abspath(os.path.expanduser(cwd))
-    err = add_agent(name, kind, cwd)
+    err = add_agent(name, kind, cwd, model)
     if err:
         sys.exit(err)
     tm = next(a["tmux"] for a in load_registry() if a["name"] == name)
@@ -1315,6 +1367,7 @@ def main():
     a.add_argument("name")
     a.add_argument("kind", choices=["claude", "codex"])
     a.add_argument("--dir", default=".")
+    a.add_argument("--model", help="不写就用页面上设的默认模型；写空串 \"\" 表示跟随 CLI 自己的默认")
     j = sub.add_parser("join", help="在已有会话里执行，把这个会话接进来")
     j.add_argument("name")
     j.add_argument("--kind", choices=["claude", "codex"])
@@ -1329,7 +1382,7 @@ def main():
     if args.cmd == "move":
         return cmd_move(args.name)
     if args.cmd == "add":
-        return cmd_add(args.name, args.kind, args.dir)
+        return cmd_add(args.name, args.kind, args.dir, args.model)
     if args.cmd == "join":
         return cmd_join(args.name, args.kind, args.tty)
     for f in glob.glob(os.path.join(UPLOADS, "*", "*")):      # 聊天记录重启后还在，图片不能跟着清；只清一周前的

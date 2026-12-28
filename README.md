@@ -21,6 +21,7 @@ git clone <仓库地址> && cd agent-room
 ## 把 agent 加进来
 
 - 新建：页面「单聊」旁的 +，或 `agent-room add <名字> <claude|codex> --dir <目录>`。它跑在后台 tmux 会话里，会话名是内部编号。名字可以用中文，不能有空格和标点。
+- 模型：新建时可以选。Claude Code 列的是别名（`fable`、`opus` 等，总是指向该系列最新版），Codex 的列表读自它自己的 `~/.codex/models_cache.json`，官方出新模型后不用改代码。勾上「以后默认用这个」会记到 `~/.config/agent-room/settings.json`。命令行用 `--model`。
 - 接入正在跑的会话：在那个会话的输入框里输入 `! agent-room join <名字>`。只支持系统自带的终端。
 - 把接入的会话转到后台终端：先退出它终端里的 CLI，再运行 `agent-room move <名字>`。对话接着原来的，之后页面上可以直接按键选择。
 
