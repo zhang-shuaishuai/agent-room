@@ -392,9 +392,17 @@ def _text_of(content, kinds):
     return ""
 
 
-def scan_claude(line, finals, stream):
-    """读 Claude Code 会话记录的一行。finals: 每轮的最终回复；stream: 按先后排列的 ("user"|"final", 文字, 时间)。"""
-    if b'"type":"user"' not in line and b'"end_turn"' not in line:      # 先粗筛，记录文件可能很大
+# 每条最终回复是由什么引出来的（来源）：
+#   "g1" 这样的群编号 / "dm"：页面发过去的消息，或者那条消息启动的后台任务跑完后接着干出来的
+#   ""：有人直接在它的终端里打字问的
+#   None：追不到（定时任务之类）
+NOTE_RE = re.compile(r"<task-notification>.*?<tool-use-id>([\w-]+)</tool-use-id>", re.S)
+
+
+def scan_claude(line, finals, stream, ctx):
+    """读 Claude Code 会话记录的一行。finals: 每轮的最终回复；stream: 按先后排列的 ("user", 文字, 时间) 和 ("final", 文字, 时间, 来源)。
+    ctx 记着当前这一轮的来源，以及每条工具调用是在哪个来源的轮次里发起的：后台任务跑完的通知带着工具调用的编号，顺着它就知道该回哪。"""
+    if b'"type":"user"' not in line and b'"end_turn"' not in line and b'"tool_use"' not in line:      # 先粗筛，记录文件可能很大
         return
     try:
         d = json.loads(line)
@@ -407,16 +415,29 @@ def scan_claude(line, finals, stream):
         t = _text_of(m.get("content"), ("text",))
         # 行数多的输入会被当成"粘贴内容"包一层标签，拆掉
         t = re.sub(r'<pasted_content id="[^"]*">\n?(.*?)\n?</pasted_content[^>]*>', r"\1", t, flags=re.S).strip()
-        if t and not t.startswith("<"):
+        if not t:
+            return             # 工具的返回结果，不是新的一轮
+        if not t.startswith("<"):
+            mk = MARK_RE.match(t)
+            ctx["room"] = mk.group(1) if mk else ""
             stream.append(("user", t, ts))
-    elif d.get("type") == "assistant" and m.get("stop_reason") == "end_turn":
-        t = _text_of(m.get("content"), ("text",)).strip()
-        if t:
-            finals.append(t)
-            stream.append(("final", t, ts))
+        else:
+            note = NOTE_RE.search(t)
+            ctx["room"] = ctx["tools"].get(note.group(1)) if note else None
+    elif d.get("type") == "assistant":
+        content = m.get("content")
+        if ctx["room"] is not None and isinstance(content, list):
+            for x in content:
+                if isinstance(x, dict) and x.get("type") == "tool_use" and x.get("id"):
+                    ctx["tools"][x["id"]] = ctx["room"]
+        if m.get("stop_reason") == "end_turn":
+            t = _text_of(content, ("text",)).strip()
+            if t:
+                finals.append(t)
+                stream.append(("final", t, ts, ctx["room"]))
 
 
-def scan_codex(line, finals, stream):
+def scan_codex(line, finals, stream, ctx):
     if b'"task_complete"' not in line and b'"role":"user"' not in line:
         return
     try:
@@ -429,12 +450,14 @@ def scan_codex(line, finals, stream):
     if d.get("type") == "response_item" and p.get("type") == "message" and p.get("role") == "user":
         t = _text_of(p.get("content"), ("input_text", "text")).strip()
         if t and not t.startswith("<"):
+            mk = MARK_RE.match(t)
+            ctx["room"] = mk.group(1) if mk else ""
             stream.append(("user", t, ts))
     elif d.get("type") == "event_msg" and p.get("type") == "task_complete":
         t = (p.get("last_agent_message") or "").strip()
         if t:
             finals.append(t)
-            stream.append(("final", t, ts))
+            stream.append(("final", t, ts, ctx["room"]))
 
 
 # ---------- 系统终端的标签页（接入的已有会话用） ----------
@@ -542,7 +565,7 @@ class TmuxBackend:
             st = os.stat(p)
             c = self.cache.get(p)
             if not c or st.st_size < c["off"] or st.st_ino != c["ino"]:
-                c = self.cache[p] = {"off": 0, "ino": st.st_ino, "finals": [], "stream": []}
+                c = self.cache[p] = {"off": 0, "ino": st.st_ino, "finals": [], "stream": [], "ctx": {"room": None, "tools": {}}}
             if st.st_size > c["off"]:
                 scan = scan_claude if a["kind"] == "claude" else scan_codex
                 with open(p, "rb") as f:
@@ -551,12 +574,17 @@ class TmuxBackend:
                         if not line.endswith(b"\n"):      # 最后一行还没写完，下次再读
                             break
                         c["off"] += len(line)
-                        scan(line, c["finals"], c["stream"])
+                        scan(line, c["finals"], c["stream"], c["ctx"])
             return c
 
     def stream(self, a):
         p = self._transcript(a)
         return list(self._parsed(a, p)["stream"]) if p else []
+
+    def sources(self, a):
+        """和 read 给的最终回复一一对应：每条回复的来源，见 NOTE_RE 上面的说明。"""
+        p = self._transcript(a)
+        return [x[3] for x in self._parsed(a, p)["stream"] if x[0] == "final"] if p else []
 
     def status(self, a):
         if not a["alive"]:
@@ -842,6 +870,9 @@ class DemoBackend:
     def stream(self, a):
         return []
 
+    def sources(self, a):
+        return list(self.data[a["name"]].get("srcs", []))
+
     screens = {}
 
     def can_key(self, a):
@@ -884,6 +915,8 @@ class Hub:
         self.lock = threading.RLock()
         self.rooms = {}       # id -> room
         self.done = {}        # agent -> 它的最终回复已经处理到第几条
+        self.last_room = {}   # agent -> 它上一次从页面收到消息的会话
+        self.last_group = {}  # agent -> 它上一次收到消息的群
         self.new_acc = ""     # 刚新增的账号的编号
         self.usage_cache = {}  # (类型, 账号) -> (查的时间, [{label, used, note}])
         self.usage_busy = set()
@@ -948,18 +981,22 @@ class Hub:
             found = {}     # 会话 -> {title, users: {编号: 消息}, replies: [消息], seen: {agent: 它最后一次收发的时间}}
             for a in agents:
                 n, cur, open_rid, own = a["name"], None, None, False
-                for role, text, ts in streams[n]:
+                mark = lastg = None      # 它上一次从页面收到消息的会话、上一次收到消息的群
+                for role, text, ts, *src in streams[n]:
                     t = epoch(ts)
                     if role == "user":
                         text = text.replace(JOINED, "\n")
                         m = MARK_RE.match(text)
-                        if not m:              # 直接在终端里说的话不显示，它的回复进单聊；接入页面之前的不算
-                            cur, own, open_rid = ("dm:" + n if t >= a.get("started", 0) else None), True, None
+                        if not m:              # 不是页面发的（终端里直接说的、后台任务跑完的通知）：这句不显示，回复去哪见 _home；接入页面之前的不算
+                            home = mark if mark and not mark.startswith("dm:") else "dm:" + n
+                            cur, own, open_rid = (home if t >= a.get("started", 0) else None), True, None
                             if cur:
                                 found.setdefault(cur, {"title": "", "users": {}, "replies": [], "seen": {}})
                             continue
                         own = False
-                        cur = open_rid = "dm:" + n if m.group(1) == "dm" else m.group(1)
+                        cur = open_rid = mark = "dm:" + n if m.group(1) == "dm" else m.group(1)
+                        if m.group(1) != "dm":
+                            lastg = cur
                         f = found.setdefault(cur, {"title": "", "users": {}, "replies": [], "seen": {}})
                         f["seen"][n] = t
                         heads = list(LEAD_RE.finditer(text))
@@ -970,11 +1007,25 @@ class Hub:
                         old = f["users"].get(k)
                         if not old or t < old["t"]:
                             f["users"][k] = {"n": k, "from": "user", "text": body, "t": t}
-                    elif cur:
-                        found[cur]["replies"].append({"from": n, "text": text, "t": t})
-                        if not own:
+                    else:                      # 一条最终回复。归到哪个会话，和 _own 是同一套规则
+                        src = src[0] if src else None
+                        if src == "dm":
+                            to = "dm:" + n
+                        elif src == "":
+                            to = "dm:" + n if t >= a.get("started", 0) else None
+                        elif src:
+                            to = src
+                        else:
+                            to = cur
+                            if to and own and to.startswith("dm:") and lastg and mentions(text, names, skip=n):
+                                to = lastg       # 明摆着是说给别的 agent 听的，单聊里只有你，所以进群
+                        if not to:
+                            continue
+                        found.setdefault(to, {"title": "", "users": {}, "replies": [], "seen": {}})["replies"].append({"from": n, "text": text, "t": t})
+                        if not own and cur:
                             found[cur]["seen"][n] = t
                         open_rid = None
+                self.last_room[n], self.last_group[n] = mark, lastg
                 if open_rid and a["alive"] and self.b.status(a) in ("busy", "needs_you"):     # 重启时它还在回这条，或停在确认框上
                     self.waiting[n] = {"queue": [open_rid], "base": len(self.b.read(a)[1]), "got": 0, "last": time.time()}
             for rid, f in found.items():
@@ -1043,17 +1094,57 @@ class Hub:
         room["msgs"].append(m)
         return m
 
+    def _home(self, n, reply, names):
+        """它自己起头的一条回复，追不到是什么引出来的（见 _own），该进哪个会话。只能推断：
+        它上一次是在群里被叫到的，就进那个群（多半是群里的活后来才干完）；
+        上一次是单聊，但这条明摆着 @ 了别的 agent，单聊里只有你，所以进它最近待过的群；
+        其余进单聊。"""
+        last = self.rooms.get(self.last_room.get(n) or "")
+        if last and last["kind"] == "group":
+            return last
+        g = self.rooms.get(self.last_group.get(n) or "")
+        if g and mentions(reply, names, skip=n):
+            return g
+        return self._dm(n)
+
+    def _publish(self, n, room, reply, names):
+        """把 n 的一条回复放进会话。在群里 @ 了别的 agent 就转过去，或者挂起等你同意。"""
+        ats = mentions(reply, names, skip=n) if room["kind"] == "group" else []
+        mid = self._post(room, n, ats, reply)["id"]
+        if room["kind"] != "group":
+            return
+        room["cursor"][n] = len(room["msgs"])
+        queued = {x for r in room["relays"] for x in r["order"][r["i"]:]}
+        for t in ats:
+            if t in queued:         # 它本来就排在接力后面，马上会轮到，不用再转一次
+                continue
+            auto = room["allow"] and room["hops"] < MAX_HOPS and self._forward(room, n, t, reply, mid)
+            if auto:
+                room["hops"] += 1
+            else:
+                room["pending"].append({"id": secrets.token_hex(4), "from": n, "to": t, "text": reply, "mid": mid})
+
     def _own(self, a, finals=None):
-        """没有会话在等它时，它给出的最终回复（定时任务触发的、直接在终端里问出来的）放进它的单聊。"""
+        """没有会话在等它时，它给出的最终回复（后台任务跑完后接着干出来的、定时任务触发的、直接在终端里问出来的）。"""
         n = a["name"]
         if finals is None:
             _, finals = self.b.read(a)
         done = self.done.get(n)
         if done is None or done > len(finals):      # 第一次见到它，或记录文件换了：已有的不补
             done = len(finals)
-        for reply in finals[done:]:
-            self._post(self._dm(n), n, [], reply)
-        self.done[n] = len(finals)
+        self.done[n] = len(finals)       # 先记下：转给别的 agent 时会再进到这里
+        if len(finals) <= done:
+            return
+        names, srcs = [x["name"] for x in self.b.agents()], self.b.sources(a)
+        for i in range(done, len(finals)):
+            src = srcs[i] if i < len(srcs) else None
+            if src in ("", "dm"):                  # 你在它终端里直接问的，或单聊里的事：只对你说
+                room = self._dm(n)
+            elif src and src in self.rooms:        # 追得到是哪个群的事引出来的
+                room = self.rooms[src]
+            else:
+                room = self._home(n, finals[i], names)
+            self._publish(n, room, finals[i], names)
 
     def _deliver(self, room, agent, lead, text, mid, kind="u"):
         """把 agent 在这个会话里没看过的内容 + 这次的话，送进它的终端。开头带标记，重启后靠它还原聊天记录。
@@ -1083,8 +1174,14 @@ class Hub:
         if w:               # 它还没回完又来一条（可以来自别的会话）：照送，由 CLI 自己决定排队还是合并
             w["queue"].append(room["id"])
         else:
-            self._own(agent, finals)
-            self.waiting[name] = {"queue": [room["id"]], "base": len(finals), "got": 0, "last": time.time()}
+            self._own(agent, finals)     # 之前自己起头的回复先归位（它转给别的 agent 时，对方可能又转回来，所以下面再看一次）
+            if name in self.waiting:
+                self.waiting[name]["queue"].append(room["id"])
+            else:
+                self.waiting[name] = {"queue": [room["id"]], "base": len(finals), "got": 0, "last": time.time()}
+        self.last_room[name] = room["id"]
+        if room["kind"] == "group":
+            self.last_group[name] = room["id"]
 
         def push(text="\n".join(parts)):      # 送进终端要一两秒，放到后台，页面不用等
             try:
@@ -1215,6 +1312,8 @@ class Hub:
             self.b.close(a)
             self.waiting.pop(name, None)
             self.done.pop(name, None)
+            self.last_room.pop(name, None)
+            self.last_group.pop(name, None)
             self.rooms.pop("dm:" + name, None)
             shutil.rmtree(upload_dir("dm:" + name), ignore_errors=True)
             for r in self.rooms.values():
@@ -1463,21 +1562,8 @@ class Hub:
                 w = self.waiting[n]
 
                 def publish(rid, reply):
-                    room = self.rooms.get(rid)
-                    if not room:
-                        return
-                    ats = mentions(reply, names, skip=n) if room["kind"] == "group" else []
-                    mid = self._post(room, n, ats, reply)["id"]
-                    room["cursor"][n] = len(room["msgs"])
-                    queued = {x for r in room["relays"] for x in r["order"][r["i"]:]}
-                    for t in ats:
-                        if t in queued:         # 它本来就排在接力后面，马上会轮到，不用再转一次
-                            continue
-                        auto = room["allow"] and room["hops"] < MAX_HOPS and self._forward(room, n, t, reply, mid)
-                        if auto:
-                            room["hops"] += 1
-                        else:
-                            room["pending"].append({"id": secrets.token_hex(4), "from": n, "to": t, "text": reply, "mid": mid})
+                    if rid in self.rooms:
+                        self._publish(n, self.rooms[rid], reply, names)
 
                 _, finals = self.b.read(a)
                 # 等待期间它给出的每条最终回复，同步到所有还在等它的会话。
