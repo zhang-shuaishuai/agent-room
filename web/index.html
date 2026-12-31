@@ -811,7 +811,6 @@ function fillAccounts() {
 }
 async function loadAccounts(fresh) { return (await fetch("/api/accounts" + (fresh ? "?fresh" : ""))).json(); }
 let accData = null, accMsg = "", accBusy = false, accWatch = 0;
-const LOGIN_TIP = "已在电脑上打开登录窗口。在浏览器里选好要用的团队并完成授权，登录成功后窗口会自己关，这里的状态会自动更新。";
 const accSig = () => JSON.stringify(Object.values(accData || {}).flat().map(x => [x.id, x.logged, x.email, x.team]));
 function watchLogin() {       // 登录窗口开着的这几分钟里，每 4 秒查一次；状态变了就停
   clearInterval(accWatch);
@@ -822,7 +821,7 @@ function watchLogin() {       // 登录窗口开着的这几分钟里，每 4 �
     const keep = [...document.querySelectorAll(".accadd input")].map(i => i.value);
     await openAccounts(true);
     document.querySelectorAll(".accadd input").forEach((i, n) => i.value = keep[n] || "");
-    if (accSig() !== was) { clearInterval(accWatch); accMsg = "登录状态已更新。"; lastKey = ""; render(); refresh(); }
+    if (accSig() !== was) { clearInterval(accWatch); refresh(); }
   }, 4000);
 }
 async function openAccounts(fresh) {       // 账号管理是单独一页，占主区域
@@ -844,7 +843,7 @@ function renderAccounts(list, top) {
     // 新增放在列表上面：新增后下面多一行，这个按钮的位置不变，不会点到别的按钮上
     const add = el("div", "accadd"), inp = el("input"), b = el("button", "btn", S.remote ? "新增账号" : "新增并登录");
     inp.type = "text"; inp.placeholder = "新账号的名字，可以不填"; inp.maxLength = 24; inp.autocomplete = "off";
-    b.onclick = () => { b.disabled = true; act("/api/account_add", { kind, name: inp.value.trim() }, S.remote ? "已新增。登录要回到电脑前，在这一页点它后面的「登录」。" : LOGIN_TIP, !S.remote); };
+    b.onclick = () => { b.disabled = true; act("/api/account_add", { kind, name: inp.value.trim() }, S.remote ? "已新增。登录要回到电脑前，在这一页点它后面的「登录」。" : "", !S.remote); };
     add.append(inp, b); h.append(add);
     (accData[kind] || []).forEach(x => {
       const row = el("div", "acc"), who = el("div", "who");
@@ -862,7 +861,7 @@ function renderAccounts(list, top) {
       row.append(rn);
       if (x.id) {
         const lg = el("button", "btn" + (x.logged ? "" : " primary"), x.logged ? "重新登录" : "登录");
-        lg.onclick = () => act("/api/account_login", { kind, id: x.id }, LOGIN_TIP, true);
+        lg.onclick = () => act("/api/account_login", { kind, id: x.id }, "", true);
         const del = el("button", "btn", "删除");
         del.onclick = async () => { if (await ask("删除账号「" + x.label + "」？", "会退出这个账号的登录。\n配置和对话记录是共用的，不受影响。", "删除", true)) act("/api/account_del", { kind, id: x.id }); };
         row.append(lg, del);
