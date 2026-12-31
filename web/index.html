@@ -281,8 +281,11 @@
   .helpbtn { margin-top: 10px; border: 1px solid var(--line); background: none; border-radius: 8px; padding: 5px 12px; cursor: pointer;
              color: var(--dim); font-size: 12px; width: 100%; }
   .helpbtn:hover { color: var(--ink); background: var(--hover); }
-  #dlgAcc { width: 460px; max-height: 84vh; overflow-y: auto; } #dlgSwitch { width: 380px; }
-  dialog h3.sec { font-size: 12px; font-weight: 600; color: var(--dim); margin: 18px 0 2px; letter-spacing: .04em; }
+  #dlgSwitch { width: 380px; }
+  .accpage { max-width: 600px; } .accpage .err { margin: 14px 0 0; }
+  .accpage input[type=text] { border: 1px solid var(--line); border-radius: 9px; padding: 7px 11px; font: inherit; background: var(--panel); color: var(--ink); outline: 0; }
+  .accpage input[type=text]:focus { border-color: var(--accent); }
+  body.nofoot footer, body.nofoot .top { display: none; }
   .acc { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
   .acc .who { flex: 1; min-width: 0; } .acc .who b { font-weight: 600; }
   .acc small { display: block; color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -314,6 +317,7 @@
     body.athome section { display: none; }
     body:not(.athome) aside { display: none; }
     .back { display: block; }
+    body.nofoot .top { display: flex; } .accpage h2 { display: none; }
     .top { padding: 10px 14px; gap: 8px; min-height: 56px; }
     .wide { display: none; }       /* 工作目录太长，手机上不显示 */
     .ask { padding: 10px; } .screen { font-size: 11px; } .keys .btn { padding: 8px 14px; }
@@ -394,14 +398,6 @@
   </ul>
 </dialog>
 
-<dialog id="dlgAcc">
-  <button class="x" data-close aria-label="关闭">×</button>
-  <h2>账号</h2>
-  <p class="hint">每个账号各有一份额度。配置、技能、对话记录是共用的，agent 换账号后接着原来的对话。在 agent 名字后面的「⋯」里切换。</p>
-  <div id="accList"></div>
-  <div class="err" id="errAcc"></div>
-  <div class="acts"><button class="btn" id="accFresh">刷新状态</button></div>
-</dialog>
 <dialog id="dlgSwitch">
   <button class="x" data-close aria-label="关闭">×</button>
   <h2 id="swTitle"></h2>
@@ -813,33 +809,46 @@ function fillAccounts() {
   sel.replaceChildren(new Option("默认账号", ""), ...list.map(x => new Option(x.name, x.id)));
 }
 async function loadAccounts(fresh) { return (await fetch("/api/accounts" + (fresh ? "?fresh" : ""))).json(); }
-async function openAccounts(fresh) {
-  const d = $("dlgAcc"), list = $("accList");
-  if (!d.open) { d.showModal(); list.replaceChildren(el("p", "hint", "正在查登录状态…")); }
-  $("accFresh").disabled = true;
-  let all; try { all = await loadAccounts(fresh); } catch (e) { $("errAcc").textContent = "连不上 agent-room 服务"; return; } finally { $("accFresh").disabled = false; }
-  const act = async (path, body, okMsg) => { const x = await post(path, body); $("errAcc").textContent = x.error || okMsg || ""; await refresh(); openAccounts(true); };
-  list.replaceChildren();
-  [["claude", "CLAUDE CODE"], ["codex", "CODEX"]].forEach(([kind, label]) => {
-    list.append(el("h3", "sec", label));
-    (all[kind] || []).forEach(x => {
+let accData = null, accMsg = "", accBusy = false;
+async function openAccounts(fresh) {       // 账号管理是单独一页，占主区域
+  if (cur !== "@accounts") { cur = "@accounts"; accMsg = ""; }
+  accBusy = true; lastKey = ""; render();
+  try { accData = await loadAccounts(fresh); } catch (e) { accMsg = "连不上 agent-room 服务"; }
+  accBusy = false; lastKey = ""; render();
+}
+function renderAccounts(list, top) {
+  if (lastKey === "accounts") return;        // 只在数据变了时重画，免得把正在输入的名字冲掉
+  lastKey = "accounts"; list.replaceChildren();
+  const tt = el("div", "title"), head = el("div"); tt.textContent = "账号"; head.append(tt); top.replaceChildren(backBtn(), head);
+  const h = el("div", "home accpage");
+  h.append(el("h2", null, "账号"), el("p", "lede", "每个账号各有一份额度。配置、技能、对话记录是共用的，agent 换账号后接着原来的对话。在 agent 名字后面的「⋯」里切换。"));
+  const act = async (path, body, okMsg) => { const x = await post(path, body); accMsg = x.error || okMsg || ""; await refresh(); openAccounts(true); };
+  if (!accData) h.append(el("p", "lede", "正在查登录状态…"));
+  else [["claude", "CLAUDE CODE"], ["codex", "CODEX"]].forEach(([kind, label]) => {
+    h.append(el("h3", null, label));
+    (accData[kind] || []).forEach(x => {
       const row = el("div", "acc"), who = el("div", "who");
-      who.append(el("b", null, x.name), el("small", x.logged ? null : "off", (x.logged ? (x.email || "已登录") : "未登录") + (x.used.length ? " · 在用：" + x.used.join("、") : "")));
+      const info = x.logged ? [x.email || "已登录", x.team].filter(Boolean).join(" · ") : "未登录";
+      who.append(el("b", null, x.name), el("small", x.logged ? null : "off", info + (x.used.length ? " · 在用：" + x.used.join("、") : "")));
       row.append(who);
       if (x.id) {
         const lg = el("button", "btn" + (x.logged ? "" : " primary"), x.logged ? "重新登录" : "登录");
-        lg.onclick = () => act("/api/account_login", { kind, id: x.id }, "已在电脑上打开登录窗口。在浏览器里完成授权后，点「刷新状态」。");
+        lg.onclick = () => act("/api/account_login", { kind, id: x.id }, "已在电脑上打开登录窗口。在浏览器里选好要用的团队并完成授权，再点「刷新状态」。");
         const del = el("button", "btn", "删除");
         del.onclick = async () => { if (await ask("删除账号「" + x.name + "」？", "会退出这个账号的登录。\n配置和对话记录是共用的，不受影响。", "删除", true)) act("/api/account_del", { kind, id: x.id }); };
         row.append(lg, del);
       }
-      list.append(row);
+      h.append(row);
     });
     const add = el("div", "accadd"), inp = el("input"), b = el("button", "btn", "新增账号");
     inp.type = "text"; inp.placeholder = "给新账号起个名字，例如 个人"; inp.maxLength = 16; inp.autocomplete = "off";
     b.onclick = () => { if (inp.value.trim()) act("/api/account_add", { kind, name: inp.value.trim() }, "已新增。点它后面的「登录」。"); };
-    add.append(inp, b); list.append(add);
+    add.append(inp, b); h.append(add);
   });
+  h.append(el("div", "err", accMsg));
+  const acts = el("div", "acts"), fr = el("button", "btn", accBusy ? "正在查…" : "刷新状态"); fr.disabled = accBusy; fr.onclick = () => { accMsg = ""; openAccounts(true); };
+  acts.style.justifyContent = "flex-start"; acts.append(fr); h.append(acts);
+  list.append(h); $("main").scrollTop = 0;
 }
 async function openSwitch(name) {
   const a = agent(name), d = $("dlgSwitch"), list = $("swList");
@@ -850,7 +859,7 @@ async function openSwitch(name) {
   all.forEach(x => {
     const mine = x.id === (extraAcc(a.kind).some(y => y.id === a.account) ? a.account : "");
     const b = el("button", "pick"); b.disabled = mine || !x.logged;
-    b.append(x.name + (mine ? "（当前）" : ""), el("small", null, x.logged ? (x.email || "已登录") : "未登录，先在左下角「账号」里登录"));
+    b.append(x.name + (mine ? "（当前）" : ""), el("small", null, x.logged ? [x.email || "已登录", x.team].filter(Boolean).join(" · ") : "未登录，先在左下角「账号」里登录"));
     b.onclick = async () => {
       list.querySelectorAll("button").forEach(y => y.disabled = true); $("errSw").textContent = "正在换，要几秒…";
       const r = await post("/api/account_switch", { name, account: x.id });
@@ -943,6 +952,7 @@ $("tolatest").onclick = () => { const main = $("main"); main.scrollTo({ top: mai
 function renderMain() {
   const r = room(), list = $("list"), main = $("main"), top = $("top");
   $("input").disabled = $("send").disabled = !r;
+  if (cur === "@accounts") { renderAccounts(list, top); shownRoom = ""; syncLatest(); return; }
   if (!r) { renderHome(list, top); shownRoom = ""; syncLatest(); return; }
   // 只看和这个会话有关的 agent：别的对话来消息时不重画，正在看的位置不会动
   const mine = S.agents.filter(a => a.ins.includes(cur) || (r.kind === "group" ? r.members.includes(a.name) : a.name === r.title));
@@ -1062,8 +1072,9 @@ addEventListener("pointerdown", () => { pressAt = Date.now(); }, true);
 function render() {
   if (!S) return;
   if (Date.now() - pressAt < 1500) { renderLate = true; return; }
-  if (!room()) cur = "";
+  if (cur !== "@accounts" && !room()) cur = "";
   document.body.classList.toggle("athome", !cur);
+  document.body.classList.toggle("nofoot", cur === "@accounts");
   renderTo();
   // 第一次拿到完整记录时，现有消息都算已读。服务重启后记录要过几秒才还原完，等还原完再算，
   // 不然还原出来的旧消息会全被当成新消息
@@ -1145,8 +1156,7 @@ $("createAgent").onclick = async () => {
   if (r.error) { $("errAgent").textContent = r.error; return; }
   $("dlgAgent").close(); cur = "dm:" + name; lastKey = ""; refresh();
 };
-$("accBtn").onclick = () => { $("errAcc").textContent = ""; openAccounts(); };
-$("accFresh").onclick = () => { $("errAcc").textContent = ""; openAccounts(true); };
+$("accBtn").onclick = () => openAccounts();
 $("helpBtn").onclick = () => {
   $("cmds").replaceChildren(
     cmdRow("接入正在跑的会话", "! " + S.cmd + " join 名字"),

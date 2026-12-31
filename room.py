@@ -212,21 +212,24 @@ def acc_prefix(kind, aid):
 
 
 def acc_status(kind, aid):
-    """这个账号现在登录了没有、是哪个邮箱。要起一次 CLI，一两秒。"""
+    """这个账号现在登录了没有、是哪个邮箱、哪个团队。要起一次 CLI，一两秒。"""
     env = dict(os.environ, **acc_env(kind, aid))
-    out = {"logged": False, "email": ""}
+    out = {"logged": False, "email": "", "team": ""}        # team：同一个邮箱在不同团队下各是一个账号，靠它分辨
     try:
         if kind == "claude":
             r = subprocess.run(["claude", "auth", "status"], env=env, capture_output=True, text=True, timeout=20)
             d = json.loads(r.stdout)
-            out = {"logged": bool(d.get("loggedIn")), "email": d.get("email") or ""}
+            out = {"logged": bool(d.get("loggedIn")), "email": d.get("email") or "",
+                   "team": " · ".join(x for x in (d.get("orgName"), d.get("subscriptionType")) if x)}
         else:
             r = subprocess.run(["codex", "login", "status"], env=env, capture_output=True, text=True, timeout=20)
             out["logged"] = r.returncode == 0 and "Logged in" in (r.stdout + r.stderr)
             if out["logged"]:        # 邮箱在登录凭证里那段公开信息中，只取这一项
                 with open(os.path.join(env.get("CODEX_HOME") or ACC_HOME["codex"], "auth.json")) as f:
                     part = json.load(f)["tokens"]["id_token"].split(".")[1]
-                out["email"] = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("email") or ""
+                claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+                out["email"] = claims.get("email") or ""
+                out["team"] = (claims.get("https://api.openai.com/auth") or {}).get("chatgpt_plan_type") or ""
     except Exception:
         pass
     return out
@@ -773,7 +776,7 @@ class Hub:
         self.lock = threading.RLock()
         self.rooms = {}       # id -> room
         self.done = {}        # agent -> 它的最终回复已经处理到第几条
-        self.acc_cache = {}   # (类型, 账号) -> (查的时间, {logged, email})
+        self.acc_cache = {}   # (类型, 账号) -> (查的时间, {logged, email, team})
         self.gone = set()     # 删掉的群的编号：重启后不再从对话记录里还原，编号也不再用
         self.waiting = {}     # agent -> {queue 每次发送所在的会话, base 已同步到第几条最终回复, got 收到几条, last 最近一条的时间}
         self.status = {}
