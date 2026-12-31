@@ -42,7 +42,7 @@ git clone <仓库地址> && cd agent-room
 - Claude Code 和 Codex 的账号分开管理。新建 agent 时也可以选账号。
 - 账号页显示每个账号的额度已用百分比，约 10 分钟更新一次，点「刷新状态」马上重查。agent 顶栏也会显示它所用账号的额度，80% 以上标红。
 - 额外账号的目录在 `~/.config/agent-room/accounts/`，登记在 `~/.config/agent-room/accounts.json`。默认账号就是 CLI 原来的登录。
-- 页面上不提供删除账号。确实要删时：先把用它的 agent 切到别的账号，再删掉它的目录和 `accounts.json` 里对应的那一条（目录里的链接只删链接本身）。
+- 页面上只能删还没登录的账号。登录过的确实要删时：先把用它的 agent 切到别的账号，再删掉它的目录和 `accounts.json` 里对应的那一条（目录里的链接只删链接本身）。
 
 ## 手机等其他设备访问
 

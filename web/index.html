@@ -903,6 +903,8 @@ function renderAccounts(list, top) {
       // 不常用的操作收进「⋯」
       const items = [["改名", rename]];
       if (x.logged) items.push(["重新登录", login]);
+      // 新增了但没登录的（比如点错了）可以直接删；登录过的不在页面上删
+      if (x.id && !x.logged) items.push(["删除", async () => { if (await ask("删除账号「" + x.label + "」？", "它还没有登录，删掉不影响任何对话。", "删除", true)) act("/api/account_del", { kind, id: x.id }); }, true]);
       const more = el("button", "more", "⋯"); more.title = "更多操作"; more.setAttribute("aria-label", "更多操作");
       more.onclick = e => { e.stopPropagation(); openMenu(more, items); };
       row.append(more);
