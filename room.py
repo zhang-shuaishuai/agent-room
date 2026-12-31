@@ -252,13 +252,25 @@ def acc_status(kind, aid):
     return out
 
 
-def _when(ts):
-    lt = time.localtime(ts)
-    return time.strftime("%H:%M" if lt[:3] == time.localtime()[:3] else "%m-%d %H:%M", lt) + " 重置"
+MONTHS = {m: i + 1 for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split())}
+
+
+def _reset_ts(text):
+    """把 Claude Code 写的重置时间（"Dec 31 at 2:30pm"、"Jan 5, 2027 at 8am"，本机时区）换成时间戳。认不出返回 None。"""
+    m = re.search(r"([A-Z][a-z]{2}) (\d{1,2})(?:, (\d{4}))? at (\d{1,2})(?::(\d{2}))?\s*(am|pm)", text)
+    if not m or m.group(1) not in MONTHS:
+        return None
+    now = time.localtime()
+    hour = int(m.group(4)) % 12 + (12 if m.group(6) == "pm" else 0)
+    year = int(m.group(3)) if m.group(3) else now.tm_year
+    ts = time.mktime((year, MONTHS[m.group(1)], int(m.group(2)), hour, int(m.group(5) or 0), 0, 0, 0, -1))
+    if not m.group(3) and ts < time.time() - 86400:      # 没写年份又已经过去了：说的是明年
+        ts = time.mktime((year + 1, MONTHS[m.group(1)], int(m.group(2)), hour, int(m.group(5) or 0), 0, 0, 0, -1))
+    return int(ts)
 
 
 def acc_usage(kind, aid):
-    """这个账号的额度用了多少：[{label, used（百分比）, note}]。问的是 CLI 自己，要几秒；问不到返回空。"""
+    """这个账号的额度用了多少：[{label, used（百分比）, reset（重置的时间戳）, extra（补充，比如金额）}]。问的是 CLI 自己，要几秒；问不到返回空。"""
     env, out = dict(os.environ, **acc_env(kind, aid)), []
     try:
         if kind == "claude":
@@ -267,8 +279,7 @@ def acc_usage(kind, aid):
             names = {"Current session": "5 小时", "Current week (all models)": "本周"}
             for m in re.finditer(r"^(Current [^:\n]+): (\d+)% used(.*)$", r.stdout, re.M):
                 label = names.get(m.group(1)) or re.sub(r"^Current week \((.+)\)$", r"本周 \1", m.group(1))
-                rs = re.search(r"resets (.+?)(?: \([^)]*\))?$", m.group(3))
-                out.append({"label": label, "used": int(m.group(2)), "note": rs.group(1) + " 重置" if rs else ""})
+                out.append({"label": label, "used": int(m.group(2)), "reset": _reset_ts(m.group(3)), "extra": ""})
         else:
             p = subprocess.Popen(["codex", "app-server"], env=env, cwd=CONF, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
             try:
@@ -298,14 +309,13 @@ def acc_usage(kind, aid):
                 if w and w.get("usedPercent") is not None:
                     mins = w.get("windowDurationMins") or 0
                     label = "本周" if mins == 10080 else "%d 小时" % (mins // 60) if mins and mins % 60 == 0 and mins < 1440 else "%d 天" % (mins // 1440) if mins else "额度"
-                    out.append({"label": label, "used": int(round(w["usedPercent"])), "note": _when(w["resetsAt"]) if w.get("resetsAt") else ""})
+                    out.append({"label": label, "used": int(round(w["usedPercent"])), "reset": w.get("resetsAt"), "extra": ""})
             il, cr = rl.get("individualLimit"), rl.get("credits") or {}
             if il and il.get("remainingPercent") is not None:
                 money = "$%.0f / $%.0f" % (float(il["used"]), float(il["limit"])) if il.get("unit") == "usd" and il.get("used") and il.get("limit") else ""
-                out.append({"label": "个人上限", "used": 100 - int(il["remainingPercent"]),
-                            "note": " · ".join(x for x in (money, _when(il["resetsAt"]) if il.get("resetsAt") else "") if x)})
+                out.append({"label": "个人上限", "used": 100 - int(il["remainingPercent"]), "reset": il.get("resetsAt"), "extra": money})
             elif cr.get("hasCredits") and cr.get("balance") and not out:
-                out.append({"label": "余额", "used": None, "note": "%.0f" % float(cr["balance"])})
+                out.append({"label": "余额", "used": None, "reset": None, "extra": "%.0f" % float(cr["balance"])})
     except Exception:
         pass
     return out
@@ -918,7 +928,7 @@ class Hub:
         self.last_room = {}   # agent -> 它上一次从页面收到消息的会话
         self.last_group = {}  # agent -> 它上一次收到消息的群
         self.new_acc = ""     # 刚新增的账号的编号
-        self.usage_cache = {}  # (类型, 账号) -> (查的时间, [{label, used, note}])
+        self.usage_cache = {}  # (类型, 账号) -> (查的时间, [{label, used, reset, extra}])
         self.usage_busy = set()
         self.acc_cache = {}   # (类型, 账号) -> (查的时间, {logged, email, team})
         self.gone = set()     # 删掉的群的编号：重启后不再从对话记录里还原，编号也不再用

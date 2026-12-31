@@ -290,7 +290,13 @@
   .acc .who { flex: 1; min-width: 0; } .acc .who b { font-weight: 600; }
   .acc small { display: block; color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .acc small.off { color: var(--warn); }
-  .acc small.use { white-space: normal; margin-top: 2px; } .use b, .sub b.hot { font-weight: 600; color: var(--ink); } .use b.hot, .sub b.hot { color: var(--warn); }
+  .uses { margin-top: 7px; display: grid; gap: 5px; }
+  .use { display: grid; grid-template-columns: 76px minmax(60px, 180px) 38px 1fr; align-items: center; gap: 10px; font-size: 12px; color: var(--dim); }
+  .use .lb, .use .rs { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .use .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  .use .bar i { display: block; height: 100%; border-radius: 3px; background: var(--accent); } .use .bar i.hot { background: var(--warn); }
+  .use b { font-weight: 600; color: var(--ink); text-align: right; } .use b.hot, .sub b.hot { color: var(--warn); } .sub b.hot { font-weight: 600; }
+  .acc { align-items: flex-start; }
   .acc .btn, .accadd .btn { padding: 4px 10px; font-size: 12px; flex: none; }
   .accadd { display: flex; gap: 8px; margin-top: 8px; } .accadd input { flex: 1; min-width: 0; }
   .pick { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 9px;
@@ -814,19 +820,28 @@ function fillAccounts() {
 }
 async function loadAccounts(fresh, usage) { return (await fetch("/api/accounts?" + (fresh ? "fresh" : "") + (usage ? "&usage" : ""))).json(); }
 let accData = null, accMsg = "", accBusy = false, accWatch = 0;
-// 额度：每一项「名字 已用百分比」，80% 以上标红；鼠标停上去看什么时候重置
-function usageLine(x) {
-  const d = el("small", "use");
+// 额度：每一项一条进度条（已用 / 剩余），后面是什么时候重置
+function resetText(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000), now = new Date(), day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const n = Math.round((day(d) - day(now)) / 86400000), hm = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  if (n <= 0) return "今天 " + hm + " 重置";
+  if (n === 1) return "明天 " + hm + " 重置";
+  return (d.getMonth() + 1) + " 月 " + d.getDate() + " 日 周" + "日一二三四五六"[d.getDay()] + " 重置（" + n + " 天后）";
+}
+function usageRows(x) {
   if (!x.logged) return null;
-  if (!x.usage.length) { d.textContent = x.usage_busy ? "额度：正在查…" : "额度：没查到"; return d; }
-  d.append("已用 ");
-  x.usage.forEach((u, i) => {
-    const b = el("b", u.used >= 80 ? "hot" : null, u.used == null ? u.note : u.used + "%");
-    const one = el("span"); one.title = u.note || ""; one.append((i ? " · " : "") + u.label + " ", b); d.append(one);
+  const box = el("div", "uses");
+  if (!x.usage.length) { box.append(el("small", null, x.usage_busy ? "额度：正在查…" : "额度：没查到")); return box; }
+  x.usage.forEach(u => {
+    const row = el("div", "use"), bar = el("div", "bar"), fill = el("i", u.used >= 80 ? "hot" : null);
+    if (u.used == null) { row.append(el("span", "lb", u.label), el("span", "rs", u.extra)); box.append(row); return; }
+    fill.style.width = Math.max(0, Math.min(100, u.used)) + "%"; bar.append(fill);
+    bar.title = "已用 " + u.used + "%，剩余 " + (100 - u.used) + "%";
+    row.append(el("span", "lb", u.label), bar, el("b", u.used >= 80 ? "hot" : null, u.used + "%"), el("span", "rs", [u.extra, resetText(u.reset)].filter(Boolean).join(" · ")));
+    box.append(row);
   });
-  const reset = x.usage.find(u => u.used != null && u.note);
-  if (reset) d.append("（" + reset.label + " " + reset.note + "）");
-  return d;
+  return box;
 }
 const accSig = () => JSON.stringify(Object.values(accData || {}).flat().map(x => [x.id, x.logged, x.email, x.team]));
 function watchLogin() {       // 登录窗口开着的这几分钟里，每 4 秒查一次；状态变了就停
@@ -871,7 +886,7 @@ function renderAccounts(list, top) {
       const row = el("div", "acc"), who = el("div", "who");
       const info = x.logged ? [x.email || "已登录", x.name ? x.team : ""].filter(Boolean).join(" · ") : "未登录";      // 没起名时团队信息已经当名字显示了
       who.append(el("b", null, x.label), el("small", x.logged ? null : "off", info + (x.used.length ? " · 在用：" + x.used.join("、") : "")));
-      const ul = usageLine(x); if (ul) who.append(ul);
+      const ul = usageRows(x); if (ul) who.append(ul);
       row.append(who);
       const rn = el("button", "btn", "改名");
       rn.onclick = () => {       // 就地改：名字换成输入框
@@ -907,7 +922,7 @@ async function openSwitch(name) {
     const mine = x.id === (extraAcc(a.kind).some(y => y.id === a.account) ? a.account : "");
     const b = el("button", "pick"); b.disabled = mine || !x.logged;
     b.append(x.label + (mine ? "（当前）" : ""), el("small", null, x.logged ? [x.email || "已登录", x.team].filter(Boolean).join(" · ") : "未登录，先在左下角「账号」里登录"));
-    if (x.logged && x.usage.length) b.append(el("small", null, "已用 " + x.usage.map(u => u.label + " " + (u.used == null ? u.note : u.used + "%")).join(" · ")));
+    if (x.logged && x.usage.length) b.append(el("small", null, "已用 " + x.usage.map(u => u.label + " " + (u.used == null ? u.extra : u.used + "%")).join(" · ")));
     b.onclick = async () => {
       list.querySelectorAll("button").forEach(y => y.disabled = true); $("errSw").textContent = "正在换，要几秒…";
       const r = await post("/api/account_switch", { name, account: x.id });
