@@ -1437,9 +1437,9 @@ class Hub:
     def account_login(self, kind, aid):
         if isinstance(self.b, DemoBackend):
             return "演示模式里不能登录"
-        if not any(a["id"] == aid and a["kind"] == kind for a in load_accounts()):
-            return "默认账号在它自己的终端里登录" if not aid else "没有这个账号"
-        self.acc_cache.pop((kind, aid), None)
+        if kind not in ACC_HOME or (aid and not any(a["id"] == aid and a["kind"] == kind for a in load_accounts())):
+            return "没有这个账号"
+        self.acc_cache.pop((kind, aid), None)      # aid 为空是默认账号：登录的就是 CLI 原来的那份
         err = self.b.login(kind, aid)
         if not err:
             def after():

@@ -895,12 +895,15 @@ function renderAccounts(list, top) {
         inp.onkeydown = e => { if (e.key === "Enter" && !e.isComposing) ok.click(); };
         row.replaceChildren(inp, ok); inp.style.flex = "1"; inp.style.minWidth = "0"; inp.focus();
       };
-      const login = () => act("/api/account_login", { kind, id: x.id }, "", true);
+      const login = async () => {      // 有 agent 正在用它时先说清楚：登录换了，它们会一起换
+        if (x.logged && !await ask("重新登录「" + x.label + "」？", (x.used.length ? "正在用这个账号的 agent：" + x.used.join("、") + "。\n" : "") + "重新登录后，用这个账号的会话都会换成新的登录。" + (x.id ? "" : "\n它是这台电脑上 " + (kind === "claude" ? "Claude Code" : "Codex") + " 原本的登录，你在终端里直接开的会话也会一起换。"), "重新登录")) return;
+        act("/api/account_login", { kind, id: x.id }, "", true);
+      };
       const del = async () => { if (await ask("删除账号「" + x.label + "」？", "会退出这个账号的登录。\n配置和对话记录是共用的，不受影响。", "删除", true)) act("/api/account_del", { kind, id: x.id }); };
-      if (x.id && !x.logged) { const lg = el("button", "btn primary", "登录"); lg.onclick = login; row.append(lg); }
+      if (!x.logged) { const lg = el("button", "btn primary", "登录"); lg.onclick = login; row.append(lg); }
       // 不常用的操作收进「⋯」
       const items = [["改名", rename]];
-      if (x.id && x.logged) items.push(["重新登录", login]);
+      if (x.logged) items.push(["重新登录", login]);
       if (x.id) items.push(["删除", del, true]);
       const more = el("button", "more", "⋯"); more.title = "更多操作"; more.setAttribute("aria-label", "更多操作");
       more.onclick = e => { e.stopPropagation(); openMenu(more, items); };
