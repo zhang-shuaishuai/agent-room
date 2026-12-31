@@ -753,7 +753,9 @@ class Hub:
                 for m in sorted(list(f["users"].values()) + f["replies"], key=lambda x: x["t"]):
                     to = []
                     if room["kind"] == "group" and m["from"] == "user":
-                        to = last_to = mentions(m["text"], names) or last_to     # 没 @ 的那条跟着上一条的对象
+                        to = last_to = mentions(m["text"], names) or last_to     # 没 @ 的那条发给当时最后回复的 agent
+                    elif room["kind"] == "group" and m["from"] in names:
+                        last_to = [m["from"]]
                     if "n" not in m:
                         m["n"], room["seq"] = room["seq"], room["seq"] + 1
                     room["msgs"].append(dict(m, id=len(room["msgs"]), to=to, ts=clock(m["t"])))
@@ -883,10 +885,12 @@ class Hub:
 
     @staticmethod
     def _last_to(room, agents):
-        """群里没 @ 人时发给谁：你在这个群里上一条消息的对象。"""
+        """群里没 @ 人时发给谁：最后回复的那个 agent；你刚 @ 了人、对方还没回，就还是发给 @ 的人。"""
         for m in reversed(room["msgs"]):
             if m["from"] == "user" and m["to"]:
                 return [n for n in m["to"] if n in agents]
+            if m["from"] not in ("user", "system"):
+                return [m["from"]] if m["from"] in agents else []
         return []
 
     def user_send(self, rid, text, quote=None):

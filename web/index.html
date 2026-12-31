@@ -702,9 +702,13 @@ const recentGroups = () => S.rooms.filter(r => r.kind === "group").sort((x, y) =
 const recentAgents = () => S.agents.slice().sort((x, y) => lastT(dmRoom(y)) - lastT(dmRoom(x)));
 // 正在回这个群的消息、却停在终端里等你确认的 agent
 const stuckIn = r => S.agents.filter(a => a.status === "needs_you" && a.ins.includes(r.id)).map(a => a.name);
-// 群里没 @ 人时发给谁：你在这个群里上一条消息的对象（和服务那边同一个算法）
+// 群里没 @ 人时发给谁：最后回复的那个 agent；你刚 @ 了人、对方还没回，就还是发给 @ 的人（和服务那边同一个算法）
 function lastTo(r) {
-  for (let i = r.msgs.length - 1; i >= 0; i--) { const m = r.msgs[i]; if (m.from === "user" && m.to && m.to.length) return m.to.filter(n => agent(n)); }
+  for (let i = r.msgs.length - 1; i >= 0; i--) {
+    const m = r.msgs[i];
+    if (m.from === "user" && m.to && m.to.length) return m.to.filter(n => agent(n));
+    if (m.from !== "user" && m.from !== "system") return agent(m.from) ? [m.from] : [];
+  }
   return [];
 }
 function renderTo() {
