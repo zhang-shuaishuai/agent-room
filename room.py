@@ -652,7 +652,6 @@ class Hub:
         self.done = {}        # agent -> 它的最终回复已经处理到第几条
         self.gone = set()     # 删掉的群的编号：重启后不再从对话记录里还原，编号也不再用
         self.waiting = {}     # agent -> {queue 每次发送所在的会话, base 已同步到第几条最终回复, got 收到几条, last 最近一条的时间}
-        self.allow = False
         self.status = {}
         self.boot = secrets.token_hex(4)     # 每次启动不同，页面靠它知道服务重启过
         self.fkey = secrets.token_hex(8)     # 文件链接里带的钥匙，每次启动不同
@@ -661,7 +660,8 @@ class Hub:
 
     def _room(self, rid, kind, title):
         self.rooms[rid] = {"id": rid, "kind": kind, "title": title, "msgs": [], "cursor": {}, "got": {},
-                           "pending": [], "hops": 0, "relays": [], "seq": 1}
+                           "pending": [], "hops": 0, "relays": [], "seq": 1,
+                           "allow": False}     # allow：这个群里 agent 互相 @ 时自动转发，不用你点同意
         return self.rooms[rid]
 
     def _save_groups(self):
@@ -669,7 +669,7 @@ class Hub:
             return
         os.makedirs(CONF, exist_ok=True)
         with open(GROUPS, "w") as f:
-            json.dump([{"id": r["id"], "title": r["title"]} for r in self.rooms.values() if r["kind"] == "group"]
+            json.dump([{"id": r["id"], "title": r["title"], "allow": r["allow"]} for r in self.rooms.values() if r["kind"] == "group"]
                       + [{"id": g, "gone": True} for g in sorted(self.gone)], f, ensure_ascii=False, indent=1)
 
     def new_group(self, title):
@@ -705,7 +705,7 @@ class Hub:
                 if g.get("gone"):
                     self.gone.add(g["id"])
                 elif g["id"] not in self.rooms:
-                    self._room(g["id"], "group", g["title"])
+                    self._room(g["id"], "group", g["title"])["allow"] = bool(g.get("allow"))
             names = [a["name"] for a in agents]
             found = {}     # 会话 -> {title, users: {编号: 消息}, replies: [消息], seen: {agent: 它最后一次收发的时间}}
             for a in agents:
@@ -1003,6 +1003,15 @@ class Hub:
             self.status[name] = self.b.status(a)      # 马上重读一次屏幕，页面好看到结果
             return None
 
+    def set_allow(self, rid, allow):
+        with self.lock:
+            room = self.rooms.get(rid)
+            if not room or room["kind"] != "group":
+                return "群聊不存在"
+            room["allow"], room["hops"] = allow, 0
+            self._save_groups()
+            return None
+
     def decide(self, rid, pid, ok):
         with self.lock:
             room = self.rooms.get(rid)
@@ -1013,7 +1022,7 @@ class Hub:
                     room["pending"].remove(p)
                 elif self._forward(room, p["from"], p["to"], p["text"], p["mid"]):
                     room["pending"].remove(p)
-                    room["hops"] += 1
+                    room["hops"] = 0        # 你点了同意，自动转发的次数重新算
                 else:
                     return "%s 在终端里等你选择，或不在线" % p["to"]
             return None
@@ -1051,7 +1060,7 @@ class Hub:
                     for t in ats:
                         if t in queued:         # 它本来就排在接力后面，马上会轮到，不用再转一次
                             continue
-                        auto = self.allow and room["hops"] < MAX_HOPS and self._forward(room, n, t, reply, mid)
+                        auto = room["allow"] and room["hops"] < MAX_HOPS and self._forward(room, n, t, reply, mid)
                         if auto:
                             room["hops"] += 1
                         else:
@@ -1122,12 +1131,12 @@ class Hub:
                             "keys": self.b.can_key(a),
                             "ins": (self.waiting.get(a["name"]) or {}).get("queue", [])} for a in agents],
                 "rooms": [{"id": r["id"], "kind": r["kind"], "title": r["title"], **msgs(r),
-                           "pending": r["pending"], "members": list(r["cursor"]),
+                           "pending": r["pending"], "members": list(r["cursor"]), "allow": r["allow"],
                            "relays": [{"id": x["id"], "wait": x["wait"], "next": x["order"][x["i"]:]}
                                       for x in r["relays"] if x["i"] < len(x["order"])]}
                           for r in self.rooms.values() if r["kind"] == "group" or r["id"][3:] in live],
                 "models": model_choices(), "model_default": load_models(), "ui": int(os.path.getmtime(WEB)),
-                "allow": self.allow, "max_hops": MAX_HOPS, "boot": self.boot, "fkey": self.fkey, "ready": self.ready, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
+                "max_hops": MAX_HOPS, "boot": self.boot, "fkey": self.fkey, "ready": self.ready, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
                 "home": os.path.join(HOME, "myprojects") if os.path.isdir(os.path.join(HOME, "myprojects")) else HOME,
             }
 
@@ -1347,8 +1356,8 @@ def serve(room, port, token, open_browser):
                 err = fn(str(d.get("name", "")))
                 self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
             elif self.path == "/api/allow":
-                room.allow = bool(d.get("allow"))
-                self._json({"ok": True})
+                err = room.set_allow(str(d.get("room", "")), bool(d.get("allow")))
+                self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
             elif self.path == "/api/decide":
                 err = room.decide(str(d.get("room")), str(d.get("id")), bool(d.get("ok")))
                 self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
