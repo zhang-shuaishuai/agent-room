@@ -430,6 +430,7 @@ class TmuxBackend:
         self.cache = {}       # path -> {off 读到哪了, ino, finals, stream}
         self.plock = threading.Lock()
         self.codex_path = {}  # name -> path
+        self.login_tty = {}   # 登录用的后台会话 -> 为它开的终端窗口
 
     def agents(self):
         code, out = sh("tmux", "list-sessions", "-F", "#{session_name}")
@@ -551,11 +552,42 @@ class TmuxBackend:
         tm = "room-login-%s-%s" % (kind, aid)
         sh("tmux", "kill-session", "-t", "=" + tm)
         cmd = acc_prefix(kind, aid) + ("claude auth login" if kind == "claude" else "codex login")
-        cmd += "; echo; echo '登录步骤结束。回到 agent-room 页面点「刷新状态」，这个窗口可以关掉。'; read _"
+        # 登录成功就直接结束，窗口跟着关；没成功才停下来，让你看到报错
+        cmd += " && exit 0; echo; echo '登录没成功，上面是原因。按回车关掉这个窗口，然后在 agent-room 的账号页再点一次登录。'; read _"
         if sh("tmux", "new-session", "-d", "-s", tm, "-x", "120", "-y", "30", cmd)[0] != 0:
             return "登录窗口没起来"
-        script = 'tell application "Terminal"\nactivate\ndo script "tmux attach -t %s"\nend tell' % tm
-        return None if sh("osascript", "-e", script)[0] == 0 else "打不开终端窗口。在终端里运行：tmux attach -t " + tm
+        script = 'tell application "Terminal"\nactivate\nset t to do script "tmux attach -t %s; exit"\ndelay 0.5\nreturn tty of t\nend tell' % tm
+        code, out = sh("osascript", "-e", script)
+        if code != 0:
+            return "打不开终端窗口。在终端里运行：tmux attach -t " + tm
+        self.login_tty[tm] = out.strip()
+        return None
+
+    def login_wait(self, kind, aid):
+        """等登录窗口里的命令结束（最多 15 分钟），然后把那个终端窗口关掉。"""
+        tm = "room-login-%s-%s" % (kind, aid)
+        tty = self.login_tty.get(tm, "")
+        for _ in range(900):
+            if sh("tmux", "has-session", "-t", "=" + tm)[0] != 0:
+                break
+            time.sleep(1)
+        else:
+            return
+        time.sleep(1)        # 等窗口里的 shell 也退出，关的时候才不会弹"要终止进程吗"
+        if self.login_tty.get(tm) == tty and re.fullmatch(r"/dev/ttys\d+", tty):
+            self.login_tty.pop(tm, None)
+            sh("osascript", "-e", """on run argv
+tell application "Terminal"
+  repeat with w in windows
+    try
+      if (count of tabs of w) is 1 and tty of tab 1 of w is (item 1 of argv) and not busy of tab 1 of w then
+        close w saving no
+        return
+      end if
+    end try
+  end repeat
+end tell
+end run""", tty)
 
     def logout(self, kind, aid):
         if not acc_env(kind, aid):      # 没有自己的目录就是默认账号：绝不能把它登出
@@ -793,6 +825,7 @@ class Hub:
         self.lock = threading.RLock()
         self.rooms = {}       # id -> room
         self.done = {}        # agent -> 它的最终回复已经处理到第几条
+        self.new_acc = ""     # 刚新增的账号的编号
         self.acc_cache = {}   # (类型, 账号) -> (查的时间, {logged, email, team})
         self.gone = set()     # 删掉的群的编号：重启后不再从对话记录里还原，编号也不再用
         self.waiting = {}     # agent -> {queue 每次发送所在的会话, base 已同步到第几条最终回复, got 收到几条, last 最近一条的时间}
@@ -1176,6 +1209,7 @@ class Hub:
             aid = secrets.token_hex(3)
             save_accounts(accs + [{"id": aid, "kind": kind, "name": name}])
             acc_sync(kind, aid)
+            self.new_acc = aid
         return None
 
     def account_rename(self, kind, aid, name):
@@ -1207,7 +1241,13 @@ class Hub:
         if not any(a["id"] == aid and a["kind"] == kind for a in load_accounts()):
             return "默认账号在它自己的终端里登录" if not aid else "没有这个账号"
         self.acc_cache.pop((kind, aid), None)
-        return self.b.login(kind, aid)
+        err = self.b.login(kind, aid)
+        if not err:
+            def after():
+                self.b.login_wait(kind, aid)
+                self.acc_cache.pop((kind, aid), None)
+            threading.Thread(target=after, daemon=True).start()
+        return err
 
     def account_del(self, kind, aid):
         if isinstance(self.b, DemoBackend):
@@ -1661,8 +1701,12 @@ def serve(room, port, token, open_browser):
                 self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
             elif self.path.startswith("/api/account_"):
                 kind, aid = str(d.get("kind", "")), str(d.get("id", ""))
-                if self.path == "/api/account_add":
+                if self.path == "/api/account_add":        # 新增后直接打开登录窗口。远程设备开不了，只新增
                     err = room.account_add(kind, str(d.get("name", "")).strip())
+                    if not err and who != "remote":
+                        err = room.account_login(kind, room.new_acc)
+                        if err:
+                            err = "账号已新增，但登录窗口没打开：" + err
                 elif self.path == "/api/account_rename":
                     err = room.account_rename(kind, aid, str(d.get("name", "")).strip())
                 elif self.path == "/api/account_login":
