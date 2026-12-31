@@ -888,22 +888,23 @@ function renderAccounts(list, top) {
       if (!x.logged) who.append(el("small", "off", "未登录"));
       const ul = usageRows(x); if (ul) who.append(ul);
       row.append(who);
-      const rn = el("button", "btn", "改名");
-      rn.onclick = () => {       // 就地改：名字换成输入框
+      const rename = () => {       // 就地改：整行换成输入框
         const inp = el("input"), ok = el("button", "btn primary", "保存");
         inp.type = "text"; inp.value = x.name; inp.maxLength = 24; inp.placeholder = "留空就用团队信息来称呼"; inp.autocomplete = "off";
         ok.onclick = () => act("/api/account_rename", { kind, id: x.id, name: inp.value.trim() });
         inp.onkeydown = e => { if (e.key === "Enter" && !e.isComposing) ok.click(); };
         row.replaceChildren(inp, ok); inp.style.flex = "1"; inp.style.minWidth = "0"; inp.focus();
       };
-      row.append(rn);
-      if (x.id) {
-        const lg = el("button", "btn" + (x.logged ? "" : " primary"), x.logged ? "重新登录" : "登录");
-        lg.onclick = () => act("/api/account_login", { kind, id: x.id }, "", true);
-        const del = el("button", "btn", "删除");
-        del.onclick = async () => { if (await ask("删除账号「" + x.label + "」？", "会退出这个账号的登录。\n配置和对话记录是共用的，不受影响。", "删除", true)) act("/api/account_del", { kind, id: x.id }); };
-        row.append(lg, del);
-      }
+      const login = () => act("/api/account_login", { kind, id: x.id }, "", true);
+      const del = async () => { if (await ask("删除账号「" + x.label + "」？", "会退出这个账号的登录。\n配置和对话记录是共用的，不受影响。", "删除", true)) act("/api/account_del", { kind, id: x.id }); };
+      if (x.id && !x.logged) { const lg = el("button", "btn primary", "登录"); lg.onclick = login; row.append(lg); }
+      // 不常用的操作收进「⋯」
+      const items = [["改名", rename]];
+      if (x.id && x.logged) items.push(["重新登录", login]);
+      if (x.id) items.push(["删除", del, true]);
+      const more = el("button", "more", "⋯"); more.title = "更多操作"; more.setAttribute("aria-label", "更多操作");
+      more.onclick = e => { e.stopPropagation(); openMenu(more, items); };
+      row.append(more);
       h.append(row);
     });
   });
