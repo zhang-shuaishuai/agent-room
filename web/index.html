@@ -169,6 +169,9 @@
   .qbtn:hover { color: var(--accent); opacity: 1 !important; }
   @media (hover: none) { .qbtn { opacity: .55; } }
   .line .avatar.tap { cursor: pointer; }
+  .tohint { display: none; margin: 0 0 6px; font-size: 12px; color: var(--dim); }
+  .tohint.show { display: block; }
+  .tohint b { color: var(--accent); font-weight: 600; }
   .qchip { display: none; align-items: center; gap: 8px; margin: 2px 0 8px; padding: 5px 6px 5px 10px; border-left: 2px solid var(--accent);
            background: var(--side); border-radius: 0 8px 8px 0; font-size: 12.5px; color: var(--dim); }
   .qchip.has { display: flex; }
@@ -397,6 +400,7 @@
       <button class="tolatest" id="tolatest">↓ 回到最新</button>
       <div class="pop" id="pop"></div>
       <div class="box">
+        <div class="tohint" id="tohint"></div>
         <div class="qchip" id="qchip"></div>
         <div class="atts" id="atts"></div>
         <div class="inrow">
@@ -698,10 +702,23 @@ const lastT = r => (r && r.msgs.length ? r.msgs[r.msgs.length - 1].t : 0);
 const dmRoom = a => S.rooms.find(x => x.id === "dm:" + a.name);
 const recentGroups = () => S.rooms.filter(r => r.kind === "group").sort((x, y) => lastT(y) - lastT(x));
 const recentAgents = () => S.agents.slice().sort((x, y) => lastT(dmRoom(y)) - lastT(dmRoom(x)));
+// 正在回这个群的消息、却停在终端里等你确认的 agent
+const stuckIn = r => S.agents.filter(a => a.status === "needs_you" && a.ins.includes(r.id)).map(a => a.name);
+// 群里没 @ 人时发给谁：你在这个群里上一条消息的对象（和服务那边同一个算法）
+function lastTo(r) {
+  for (let i = r.msgs.length - 1; i >= 0; i--) { const m = r.msgs[i]; if (m.from === "user" && m.to && m.to.length) return m.to.filter(n => agent(n)); }
+  return [];
+}
+function renderTo() {
+  const r = room(), h = $("tohint"), text = $("input").value;
+  const to = r && r.kind === "group" && !S.agents.some(a => new RegExp("@" + a.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![A-Za-z0-9_-])").test(text)) ? lastTo(r) : [];
+  h.classList.toggle("show", to.length > 0);
+  if (to.length) { h.replaceChildren("发给 ", el("b", null, to.join("、")), " · 输入 @ 换人"); }
+}
 let sideKey = "";
 function renderSide() {
   // 没变化就不重画：重画会换掉按钮，鼠标正好按在上面时这次点击就丢了
-  const key = JSON.stringify([cur, seen, S.rooms.map(r => [r.id, r.title, msgCount(r), r.pending.length, r.members]), S.agents.map(a => [a.name, a.status, a.kind])]);
+  const key = JSON.stringify([cur, seen, S.rooms.map(r => [r.id, r.title, msgCount(r), r.pending.length, r.members]), S.agents.map(a => [a.name, a.status, a.kind, a.ins])]);
   if (key === sideKey) return;
   sideKey = key;
   const c = $("convs"); c.replaceChildren();
@@ -720,8 +737,8 @@ function renderSide() {
   };
   sect("群聊", "新建群聊", newGroup);
   recentGroups().forEach(r => {
-    const need = r.pending.length > 0;
-    item(r.id, avatar("__group"), r.title, need ? "有 agent 想找别的 agent，等你同意" : preview(r) || (r.members.length ? "成员：我、" + r.members.join("、") : "只有你，@ 一个 agent 拉它进群"), [], unread(r), need);
+    const stuck = stuckIn(r), need = r.pending.length > 0 || stuck.length > 0;
+    item(r.id, avatar("__group"), r.title, stuck.length ? "需要你处理：" + stuck.join("、") + " 在终端里等你确认" : need ? "有 agent 想找别的 agent，等你同意" : preview(r) || (r.members.length ? "成员：我、" + r.members.join("、") : "只有你，@ 一个 agent 拉它进群"), [], unread(r), need);
   });
   if (!S.rooms.some(r => r.kind === "group")) c.append(el("div", "none", "还没有群聊，点 + 建一个。"));
   sect("单聊", "新建 agent", newAgent);
@@ -784,8 +801,8 @@ function renderHome(list, top) {
   h.append(el("h3", null, "群聊"));
   g = el("div", "grid");
   groups.forEach(r => g.append(tile(avatar("__group"), r.title,
-    r.pending.length ? "有 agent 想找别的 agent，等你同意" : preview(r) || (r.members.length ? "成员：我、" + r.members.join("、") : "只有你"),
-    () => openConv(r.id), null, r.pending.length ? "need" : "")));
+    stuckIn(r).length ? stuckIn(r).join("、") + " 在终端里等你确认" : r.pending.length ? "有 agent 想找别的 agent，等你同意" : preview(r) || (r.members.length ? "成员：我、" + r.members.join("、") : "只有你"),
+    () => openConv(r.id), null, r.pending.length || stuckIn(r).length ? "need" : "")));
   g.append(dash("＋ 新建群聊", newGroup)); h.append(g);
   list.append(h);
   $("main").scrollTop = 0;
@@ -952,6 +969,7 @@ function render() {
   if (Date.now() - pressAt < 1500) { renderLate = true; return; }
   if (!room()) cur = "";
   document.body.classList.toggle("athome", !cur);
+  renderTo();
   // 第一次拿到完整记录时，现有消息都算已读。服务重启后记录要过几秒才还原完，等还原完再算，
   // 不然还原出来的旧消息会全被当成新消息
   if (S.boot !== bootId) { bootId = S.boot; seen = null; }
@@ -1019,7 +1037,7 @@ async function send() {
   $("send").disabled = false;
   $("err").textContent = r.error || "";
   if (!r.error) { i.value = ""; i.style.height = ""; lastKey = ""; atts = []; renderAtts(); quote = null; renderQuote(); }
-  refresh();
+  await refresh(); renderTo();
 }
 
 document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => b.closest("dialog").close());
@@ -1058,7 +1076,7 @@ $("input").addEventListener("keydown", e => {
   }
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
-$("input").addEventListener("input", e => { e.target.style.height = ""; e.target.style.height = Math.min(180, e.target.scrollHeight) + "px"; popIdx = 0; updatePop(); });
+$("input").addEventListener("input", e => { e.target.style.height = ""; e.target.style.height = Math.min(180, e.target.scrollHeight) + "px"; popIdx = 0; updatePop(); renderTo(); });
 $("input").addEventListener("blur", () => $("pop").classList.remove("show"));
 /* 粘贴或拖入图片：存到本机，把路径插进输入框 */
 async function addImages(files) {

@@ -746,8 +746,11 @@ class Hub:
                 else:
                     room = self.rooms.get(rid) or self._room(rid, "group", f["title"] or rid)
                 room["seq"] = max(list(f["users"]) + [0]) + 1
+                last_to = []
                 for m in sorted(list(f["users"].values()) + f["replies"], key=lambda x: x["t"]):
-                    to = mentions(m["text"], names) if room["kind"] == "group" and m["from"] == "user" else []
+                    to = []
+                    if room["kind"] == "group" and m["from"] == "user":
+                        to = last_to = mentions(m["text"], names) or last_to     # 没 @ 的那条跟着上一条的对象
                     if "n" not in m:
                         m["n"], room["seq"] = room["seq"], room["seq"] + 1
                     room["msgs"].append(dict(m, id=len(room["msgs"]), to=to, ts=clock(m["t"])))
@@ -875,6 +878,14 @@ class Hub:
             body = body[:QUOTE_LEN] + "…"
         return "[引用 %s：%s]\n" % ("用户" if q["from"] == "user" else q["from"], body)
 
+    @staticmethod
+    def _last_to(room, agents):
+        """群里没 @ 人时发给谁：你在这个群里上一条消息的对象。"""
+        for m in reversed(room["msgs"]):
+            if m["from"] == "user" and m["to"]:
+                return [n for n in m["to"] if n in agents]
+        return []
+
     def user_send(self, rid, text, quote=None):
         with self.lock:
             agents = {a["name"]: a for a in self.b.agents()}
@@ -882,7 +893,7 @@ class Hub:
                 room, to = self._dm(rid[3:]), [rid[3:]]
             elif rid in self.rooms:
                 room = self.rooms[rid]
-                to = mentions(text, agents)
+                to = mentions(text, agents) or self._last_to(room, agents)
                 if not to:
                     return "请用 @名字 指定要对话的 agent"
             else:
