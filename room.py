@@ -156,8 +156,8 @@ ACC_SHARE = {
 # Claude Code 把账号信息和一些状态放在同一个文件里，这个文件没法共用。新建账号时只把这些和账号无关的抄过去
 CLAUDE_JSON_KEEP = ["projects", "mcpServers", "hasCompletedOnboarding", "lastOnboardingVersion", "theme", "installMethod",
                     "autoUpdates", "autoUpdatesProtectedForNative", "optionAsMetaKeyInstalled", "deepLinkTerminal"]
-ACC_NAME_RE = re.compile(r"[\w-]{1,16}")
-ACC_NAME_HINT = "账号名可以用中文、字母、数字、下划线、短横线，最长 16 个字"
+ACC_NAME_RE = re.compile(r"[\w-]{1,24}")
+ACC_NAME_HINT = "账号名可以用中文、字母、数字、下划线、短横线，最长 24 个字"
 
 
 def load_accounts():
