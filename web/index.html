@@ -290,6 +290,7 @@
   .acc .who { flex: 1; min-width: 0; } .acc .who b { font-weight: 600; }
   .acc small { display: block; color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .acc small.off { color: var(--warn); }
+  .acc small.use { white-space: normal; margin-top: 2px; } .use b, .sub b.hot { font-weight: 600; color: var(--ink); } .use b.hot, .sub b.hot { color: var(--warn); }
   .acc .btn, .accadd .btn { padding: 4px 10px; font-size: 12px; flex: none; }
   .accadd { display: flex; gap: 8px; margin-top: 8px; } .accadd input { flex: 1; min-width: 0; }
   .pick { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 9px;
@@ -802,6 +803,8 @@ $("model").onchange = () => { const o = $("model").value === "__other"; $("model
 document.querySelectorAll("input[name=kind]").forEach(i => i.onchange = () => { fillModels(); fillAccounts(); });
 // ---- 账号 ----
 const extraAcc = kind => (S.accounts || {})[kind] || [];       // 默认账号之外的
+const usedOf = a => (S.acc_used || {})[a.kind + ":" + (extraAcc(a.kind).some(x => x.id === a.account) ? a.account : "")];
+const usedBadge = a => { const u = usedOf(a); return u == null ? [] : [" · 额度已用 ", el("b", u >= 80 ? "hot" : null, u + "%")]; };
 const defAcc = kind => (S.acc_default || {})[kind] || "默认账号";
 const accName = a => (extraAcc(a.kind).find(x => x.id === a.account) || { name: defAcc(a.kind) }).name;
 function fillAccounts() {
@@ -809,8 +812,22 @@ function fillAccounts() {
   $("accRow").style.display = list.length ? "" : "none";
   sel.replaceChildren(new Option(defAcc(kind), ""), ...list.map(x => new Option(x.name, x.id)));
 }
-async function loadAccounts(fresh) { return (await fetch("/api/accounts" + (fresh ? "?fresh" : ""))).json(); }
+async function loadAccounts(fresh, usage) { return (await fetch("/api/accounts?" + (fresh ? "fresh" : "") + (usage ? "&usage" : ""))).json(); }
 let accData = null, accMsg = "", accBusy = false, accWatch = 0;
+// 额度：每一项「名字 已用百分比」，80% 以上标红；鼠标停上去看什么时候重置
+function usageLine(x) {
+  const d = el("small", "use");
+  if (!x.logged) return null;
+  if (!x.usage.length) { d.textContent = x.usage_busy ? "额度：正在查…" : "额度：没查到"; return d; }
+  d.append("已用 ");
+  x.usage.forEach((u, i) => {
+    const b = el("b", u.used >= 80 ? "hot" : null, u.used == null ? u.note : u.used + "%");
+    const one = el("span"); one.title = u.note || ""; one.append((i ? " · " : "") + u.label + " ", b); d.append(one);
+  });
+  const reset = x.usage.find(u => u.used != null && u.note);
+  if (reset) d.append("（" + reset.label + " " + reset.note + "）");
+  return d;
+}
 const accSig = () => JSON.stringify(Object.values(accData || {}).flat().map(x => [x.id, x.logged, x.email, x.team]));
 function watchLogin() {       // 登录窗口开着的这几分钟里，每 4 秒查一次；状态变了就停
   clearInterval(accWatch);
@@ -824,11 +841,16 @@ function watchLogin() {       // 登录窗口开着的这几分钟里，每 4 �
     if (accSig() !== was) { clearInterval(accWatch); refresh(); }
   }, 4000);
 }
-async function openAccounts(fresh) {       // 账号管理是单独一页，占主区域
+let accLater = 0;
+async function openAccounts(fresh, usage) {       // 账号管理是单独一页，占主区域
   if (cur !== "@accounts") { cur = "@accounts"; accMsg = ""; }
   accBusy = true; lastKey = ""; render();
-  try { accData = await loadAccounts(fresh); } catch (e) { accMsg = "连不上 agent-room 服务"; }
+  try { accData = await loadAccounts(fresh, usage); } catch (e) { accMsg = "连不上 agent-room 服务"; }
   accBusy = false; lastKey = ""; render();
+  // 额度是在后台查的，要几秒：还在查就过一会儿再取一次
+  clearTimeout(accLater);
+  if (accData && Object.values(accData).flat().some(x => x.usage_busy))
+    accLater = setTimeout(() => { if (cur === "@accounts" && !accBusy && !document.querySelector(".accpage .acc input")) { const keep = [...document.querySelectorAll(".accadd input")].map(i => i.value); openAccounts().then(() => document.querySelectorAll(".accadd input").forEach((i, n) => i.value = keep[n] || "")); } }, 5000);
 }
 function renderAccounts(list, top) {
   if (lastKey === "accounts") return;        // 只在数据变了时重画，免得把正在输入的名字冲掉
@@ -849,6 +871,7 @@ function renderAccounts(list, top) {
       const row = el("div", "acc"), who = el("div", "who");
       const info = x.logged ? [x.email || "已登录", x.name ? x.team : ""].filter(Boolean).join(" · ") : "未登录";      // 没起名时团队信息已经当名字显示了
       who.append(el("b", null, x.label), el("small", x.logged ? null : "off", info + (x.used.length ? " · 在用：" + x.used.join("、") : "")));
+      const ul = usageLine(x); if (ul) who.append(ul);
       row.append(who);
       const rn = el("button", "btn", "改名");
       rn.onclick = () => {       // 就地改：名字换成输入框
@@ -870,7 +893,7 @@ function renderAccounts(list, top) {
     });
   });
   h.append(el("div", "err", accMsg));
-  const acts = el("div", "acts"), fr = el("button", "btn", accBusy ? "正在查…" : "刷新状态"); fr.disabled = accBusy; fr.onclick = () => { accMsg = ""; openAccounts(true); };
+  const acts = el("div", "acts"), fr = el("button", "btn", accBusy ? "正在查…" : "刷新状态"); fr.disabled = accBusy; fr.onclick = () => { accMsg = ""; openAccounts(true, true); };
   acts.style.justifyContent = "flex-start"; acts.append(fr); h.append(acts);
   list.append(h); $("main").scrollTop = 0;
 }
@@ -884,6 +907,7 @@ async function openSwitch(name) {
     const mine = x.id === (extraAcc(a.kind).some(y => y.id === a.account) ? a.account : "");
     const b = el("button", "pick"); b.disabled = mine || !x.logged;
     b.append(x.label + (mine ? "（当前）" : ""), el("small", null, x.logged ? [x.email || "已登录", x.team].filter(Boolean).join(" · ") : "未登录，先在左下角「账号」里登录"));
+    if (x.logged && x.usage.length) b.append(el("small", null, "已用 " + x.usage.map(u => u.label + " " + (u.used == null ? u.note : u.used + "%")).join(" · ")));
     b.onclick = async () => {
       list.querySelectorAll("button").forEach(y => y.disabled = true); $("errSw").textContent = "正在换，要几秒…";
       const r = await post("/api/account_switch", { name, account: x.id });
@@ -980,7 +1004,7 @@ function renderMain() {
   if (!r) { renderHome(list, top); shownRoom = ""; syncLatest(); return; }
   // 只看和这个会话有关的 agent：别的对话来消息时不重画，正在看的位置不会动
   const mine = S.agents.filter(a => a.ins.includes(cur) || (r.kind === "group" ? r.members.includes(a.name) : a.name === r.title));
-  const key = JSON.stringify([cur, msgCount(r), r.allow, r.pending, r.members, r.relays, S.agents.length, mine.map(a => [a.name, a.status, a.ins.includes(cur), a.model, a.keys, a.joined, a.account]), S.accounts]);
+  const key = JSON.stringify([cur, msgCount(r), r.allow, r.pending, r.members, r.relays, S.agents.length, mine.map(a => [a.name, a.status, a.ins.includes(cur), a.model, a.keys, a.joined, a.account, usedOf(a)]), S.accounts]);
   if (key === lastKey) return;
   lastKey = key;
   const at = main.scrollTop;
@@ -1015,7 +1039,7 @@ function renderMain() {
     top.append(backBtn(), avatar(r.title, "", a && a.status), head);
     title.textContent = r.title;
     if (a) {
-      sub.append(a.kind === "claude" ? "Claude Code" : "Codex", a.model ? " · " + a.model : "", extraAcc(a.kind).length ? " · " + accName(a) : "", el("span", "wide", " · " + a.cwd), " · " + (LABEL[a.status] || a.status));
+      sub.append(a.kind === "claude" ? "Claude Code" : "Codex", a.model ? " · " + a.model : "", extraAcc(a.kind).length ? " · " + accName(a) : "", ...usedBadge(a), el("span", "wide", " · " + a.cwd), " · " + (LABEL[a.status] || a.status));
       // 操作不常用，收进名字后面的「⋯」里
       const items = [], act = (label, fn, danger) => items.push([label, fn, danger]);
       const call = (path) => async () => { const x = await post(path, { name: a.name }); $("err").textContent = x.error || ""; lastKey = ""; refresh(); };

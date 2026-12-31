@@ -7,7 +7,7 @@
   python3 room.py                                         启动页面服务
   python3 room.py --demo                                  用演示数据启动页面
 """
-import argparse, base64, datetime, glob, gzip, hashlib, hmac, ipaddress, json, mimetypes, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.parse, uuid, webbrowser
+import argparse, base64, datetime, glob, gzip, hashlib, hmac, ipaddress, json, mimetypes, os, re, secrets, select, shlex, shutil, subprocess, sys, threading, time, urllib.parse, uuid, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOME = os.path.expanduser("~")
@@ -247,6 +247,65 @@ def acc_status(kind, aid):
                 out["email"] = claims.get("email") or ""
                 au = claims.get("https://api.openai.com/auth") or {}      # 拿不到团队名，用套餐类型加团队编号的末尾来分辨
                 out["team"] = " · ".join(x for x in (au.get("chatgpt_plan_type"), (au.get("chatgpt_account_id") or "")[-6:]) if x)
+    except Exception:
+        pass
+    return out
+
+
+def _when(ts):
+    lt = time.localtime(ts)
+    return time.strftime("%H:%M" if lt[:3] == time.localtime()[:3] else "%m-%d %H:%M", lt) + " 重置"
+
+
+def acc_usage(kind, aid):
+    """这个账号的额度用了多少：[{label, used（百分比）, note}]。问的是 CLI 自己，要几秒；问不到返回空。"""
+    env, out = dict(os.environ, **acc_env(kind, aid)), []
+    try:
+        if kind == "claude":
+            # 输出是给人看的几行字，例如 "Current week (all models): 20% used · day 3 of 7 · resets Jan 5 at 8am (Asia/Shanghai)"
+            r = subprocess.run(["claude", "-p", "/usage", "--no-session-persistence"], env=env, cwd=CONF, capture_output=True, text=True, timeout=60)
+            names = {"Current session": "5 小时", "Current week (all models)": "本周"}
+            for m in re.finditer(r"^(Current [^:\n]+): (\d+)% used(.*)$", r.stdout, re.M):
+                label = names.get(m.group(1)) or re.sub(r"^Current week \((.+)\)$", r"本周 \1", m.group(1))
+                rs = re.search(r"resets (.+?)(?: \([^)]*\))?$", m.group(3))
+                out.append({"label": label, "used": int(m.group(2)), "note": rs.group(1) + " 重置" if rs else ""})
+        else:
+            p = subprocess.Popen(["codex", "app-server"], env=env, cwd=CONF, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            try:
+                def ask(i, method, params=None):
+                    p.stdin.write(json.dumps({"id": i, "method": method, "params": params or {}}) + "\n")
+                    p.stdin.flush()
+                    end = time.time() + 30
+                    while time.time() < end:
+                        if not select.select([p.stdout], [], [], 0.5)[0]:
+                            continue
+                        line = p.stdout.readline()
+                        if not line:
+                            break
+                        try:
+                            msg = json.loads(line)
+                        except Exception:
+                            continue
+                        if msg.get("id") == i:
+                            return msg.get("result") or {}
+                    return {}
+                ask(1, "initialize", {"clientInfo": {"name": "agent-room", "version": "1"}})
+                p.stdin.write(json.dumps({"method": "initialized"}) + "\n")
+                rl = ask(2, "account/rateLimits/read").get("rateLimits") or {}
+            finally:
+                p.kill()
+            for w in (rl.get("primary"), rl.get("secondary")):
+                if w and w.get("usedPercent") is not None:
+                    mins = w.get("windowDurationMins") or 0
+                    label = "本周" if mins == 10080 else "%d 小时" % (mins // 60) if mins and mins % 60 == 0 and mins < 1440 else "%d 天" % (mins // 1440) if mins else "额度"
+                    out.append({"label": label, "used": int(round(w["usedPercent"])), "note": _when(w["resetsAt"]) if w.get("resetsAt") else ""})
+            il, cr = rl.get("individualLimit"), rl.get("credits") or {}
+            if il and il.get("remainingPercent") is not None:
+                money = "$%.0f / $%.0f" % (float(il["used"]), float(il["limit"])) if il.get("unit") == "usd" and il.get("used") and il.get("limit") else ""
+                out.append({"label": "个人上限", "used": 100 - int(il["remainingPercent"]),
+                            "note": " · ".join(x for x in (money, _when(il["resetsAt"]) if il.get("resetsAt") else "") if x)})
+            elif cr.get("hasCredits") and cr.get("balance") and not out:
+                out.append({"label": "余额", "used": None, "note": "%.0f" % float(cr["balance"])})
     except Exception:
         pass
     return out
@@ -826,6 +885,8 @@ class Hub:
         self.rooms = {}       # id -> room
         self.done = {}        # agent -> 它的最终回复已经处理到第几条
         self.new_acc = ""     # 刚新增的账号的编号
+        self.usage_cache = {}  # (类型, 账号) -> (查的时间, [{label, used, note}])
+        self.usage_busy = set()
         self.acc_cache = {}   # (类型, 账号) -> (查的时间, {logged, email, team})
         self.gone = set()     # 删掉的群的编号：重启后不再从对话记录里还原，编号也不再用
         self.waiting = {}     # agent -> {queue 每次发送所在的会话, base 已同步到第几条最终回复, got 收到几条, last 最近一条的时间}
@@ -1177,7 +1238,35 @@ class Hub:
         c = self.acc_cache.get((kind, aid))
         return c[1]["team"] if c else ""
 
-    def accounts(self, fresh=False):
+    def _usage(self, kind, aid, force=False):
+        """上次查到的额度。超过 10 分钟（或点了刷新）就在后台重查一次，这次先给旧的。"""
+        k = (kind, aid)
+        t, items = self.usage_cache.get(k, (0, []))
+        if (force or time.time() - t > 600) and k not in self.usage_busy:
+            self.usage_busy.add(k)
+
+            def work():
+                try:
+                    got = acc_usage(kind, aid)
+                    if got or not items:
+                        self.usage_cache[k] = (time.time(), got)
+                    else:
+                        self.usage_cache[k] = (time.time() - 540, items)      # 这次没问到：留着旧的，一分钟后再试
+                finally:
+                    self.usage_busy.discard(k)
+            threading.Thread(target=work, daemon=True).start()
+        return {"usage": items, "usage_at": clock(t) if t else "", "usage_busy": k in self.usage_busy}
+
+    def usage_tick(self):
+        """正在被 agent 用着的账号，定期查一次额度，agent 顶栏上的数字才不会太旧。"""
+        if isinstance(self.b, DemoBackend):
+            return
+        ids = {(x["kind"], x["id"]) for x in load_accounts()}
+        for a in load_registry():
+            aid = a.get("account", "") if (a["kind"], a.get("account", "")) in ids else ""
+            self._usage(a["kind"], aid)
+
+    def accounts(self, fresh=False, usage=False):
         """每种 CLI 的账号：默认账号在最前。登录状态要起 CLI 才知道，所以缓存一分钟。"""
         if isinstance(self.b, DemoBackend):
             return {"claude": [], "codex": []}
@@ -1192,7 +1281,8 @@ class Hub:
                     self.acc_cache[k] = (time.time(), acc_status(kind, a["id"]))
                 used = [x["name"] for x in reg if x["kind"] == kind and (x.get("account", "") if x.get("account", "") in ids else "") == a["id"]]
                 st = self.acc_cache[k][1]
-                out[kind].append(dict(id=a["id"], name=a["name"], label=acc_label(kind, a["id"], a["name"], st["team"]), used=used, **st))
+                use = self._usage(kind, a["id"], usage) if st["logged"] else {"usage": [], "usage_at": "", "usage_busy": False}
+                out[kind].append(dict(id=a["id"], name=a["name"], label=acc_label(kind, a["id"], a["name"], st["team"]), used=used, **st, **use))
         return out
 
     def account_add(self, kind, name):
@@ -1460,7 +1550,8 @@ class Hub:
                           for r in self.rooms.values() if r["kind"] == "group" or r["id"][3:] in live],
                 "models": model_choices(), "model_default": load_models(), "ui": int(os.path.getmtime(WEB)),
                 "max_hops": MAX_HOPS, "accounts": {k: [{"id": x["id"], "name": acc_label(k, x["id"], x["name"], self._team(k, x["id"]))} for x in load_accounts() if x["kind"] == k] for k in ACC_HOME},
-                "acc_default": {k: acc_label(k, "", default_names().get(k, ""), self._team(k, "")) for k in ACC_HOME}, "boot": self.boot, "fkey": self.fkey, "ready": self.ready, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
+                "acc_default": {k: acc_label(k, "", default_names().get(k, ""), self._team(k, "")) for k in ACC_HOME},
+                "acc_used": {k + ":" + i: max([x["used"] for x in v[1] if x["used"] is not None] or [None]) for (k, i), v in self.usage_cache.items()}, "boot": self.boot, "fkey": self.fkey, "ready": self.ready, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
                 "home": os.path.join(HOME, "myprojects") if os.path.isdir(os.path.join(HOME, "myprojects")) else HOME,
             }
 
@@ -1608,7 +1699,8 @@ def serve(room, port, token, open_browser):
                     have = None
                 self._json(dict(room.state(have), remote=who == "remote"))
             elif self.path.split("?")[0] == "/api/accounts":
-                self._json(room.accounts("fresh" in self.path))
+                q = self.path.partition("?")[2]
+                self._json(room.accounts("fresh" in q, "usage" in q))
             elif self.path.startswith("/upload/"):     # 页面里点开看粘贴过的图片
                 m = re.fullmatch(r"/upload/([0-9a-f]{12})/([0-9a-f-]+\.(png|jpg|gif|webp))", self.path)
                 f = os.path.join(UPLOADS, m.group(1), m.group(2)) if m else ""
@@ -1729,11 +1821,15 @@ def serve(room, port, token, open_browser):
         except Exception as e:
             print("restore error:", e, file=sys.stderr)
         room.ready = True
+        n = 0
         while True:
             try:
                 room.tick()
+                if n % 60 == 5:
+                    room.usage_tick()
             except Exception as e:
                 print("tick error:", e, file=sys.stderr)
+            n += 1
             time.sleep(1)
 
     threading.Thread(target=loop, daemon=True).start()
