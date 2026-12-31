@@ -7,7 +7,7 @@
   python3 room.py                                         启动页面服务
   python3 room.py --demo                                  用演示数据启动页面
 """
-import argparse, datetime, glob, gzip, hashlib, hmac, ipaddress, json, mimetypes, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.parse, uuid, webbrowser
+import argparse, base64, datetime, glob, gzip, hashlib, hmac, ipaddress, json, mimetypes, os, re, secrets, shlex, shutil, subprocess, sys, threading, time, urllib.parse, uuid, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOME = os.path.expanduser("~")
@@ -133,6 +133,100 @@ def model_choices():
             for m in json.load(f).get("models", []):
                 if m.get("visibility") == "list" and MODEL_RE.fullmatch(m.get("slug") or ""):
                     out["codex"].append({"id": m["slug"], "label": m.get("display_name") or m["slug"]})
+    except Exception:
+        pass
+    return out
+
+
+# ---- 账号 ----
+# 默认账号就是 CLI 原来的登录，什么都不改。额外的账号各有一个目录，CLI 启动时用环境变量指过去：
+# 里面只有登录信息是它自己的，配置、技能、对话记录都是指回原目录的链接，所以换账号不换上下文。
+ACCOUNTS = os.path.join(CONF, "accounts.json")      # [{id, kind, name}]
+ACC_DIR = os.path.join(CONF, "accounts")
+ACC_HOME = {"claude": os.path.join(HOME, ".claude"), "codex": os.path.join(HOME, ".codex")}
+ACC_ENV = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
+# 只共用这些。没列出来的（登录信息、组织下发的策略、缓存、后台进程的状态）每个账号各一份
+ACC_SHARE = {
+    "claude": ["CLAUDE.md", "settings.json", "settings.local.json", "keybindings.json", "projects", "skills", "plugins", "agents",
+               "commands", "rules", "hooks", "output-styles", "plans", "history.jsonl", "file-history", "todos", "sessions",
+               "shell-snapshots", "paste-cache", "session-env"],
+    "codex": ["config.toml", "AGENTS.md", "sessions", "archived_sessions", "session_index.jsonl", "history.jsonl", "skills", "rules",
+              "prompts", "memories", "plugins", "models_cache.json"],
+}
+# Claude Code 把账号信息和一些状态放在同一个文件里，这个文件没法共用。新建账号时只把这些和账号无关的抄过去
+CLAUDE_JSON_KEEP = ["projects", "mcpServers", "hasCompletedOnboarding", "lastOnboardingVersion", "theme", "installMethod",
+                    "autoUpdates", "autoUpdatesProtectedForNative", "optionAsMetaKeyInstalled", "deepLinkTerminal"]
+ACC_NAME_RE = re.compile(r"[\w-]{1,16}")
+
+
+def load_accounts():
+    try:
+        with open(ACCOUNTS) as f:
+            return [a for a in json.load(f) if a.get("kind") in ACC_HOME and re.fullmatch(r"[0-9a-f]{6}", a.get("id") or "")]
+    except Exception:
+        return []
+
+
+def save_accounts(items):
+    os.makedirs(CONF, exist_ok=True)
+    with open(ACCOUNTS, "w") as f:
+        json.dump(items, f, ensure_ascii=False, indent=1)
+
+
+def acc_dir(kind, aid):
+    return os.path.join(ACC_DIR, "%s-%s" % (kind, aid))
+
+
+def acc_sync(kind, aid):
+    """建好这个账号的目录，把该共用的东西链接过去。每次启动 CLI 前都跑一遍，原目录里后来才有的东西也能补上。"""
+    d, home = acc_dir(kind, aid), ACC_HOME[kind]
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    names = list(ACC_SHARE[kind])
+    if kind == "codex" and os.path.isdir(home):
+        names += [n for n in os.listdir(home) if n.endswith(".sqlite")]      # 会话索引。-wal、-shm 跟着真实文件走，不用链接
+    for n in names:
+        src, dst = os.path.join(home, n), os.path.join(d, n)
+        if os.path.lexists(src) and not os.path.lexists(dst):
+            os.symlink(src, dst)
+    cj = os.path.join(d, ".claude.json")
+    if kind == "claude" and not os.path.exists(cj):
+        try:
+            with open(os.path.join(HOME, ".claude.json")) as f:
+                old = json.load(f)
+        except Exception:
+            old = {}
+        with open(os.open(cj, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump({k: old[k] for k in CLAUDE_JSON_KEEP if k in old}, f)
+    return d
+
+
+def acc_env(kind, aid):
+    """这个账号要带的环境变量。默认账号、已经删掉的账号返回空，也就是用 CLI 原来的登录。"""
+    if not aid or not any(x["id"] == aid and x["kind"] == kind for x in load_accounts()):
+        return {}
+    return {ACC_ENV[kind]: acc_sync(kind, aid)}
+
+
+def acc_prefix(kind, aid):
+    return "".join("%s=%s " % (k, shlex.quote(v)) for k, v in acc_env(kind, aid).items())
+
+
+def acc_status(kind, aid):
+    """这个账号现在登录了没有、是哪个邮箱。要起一次 CLI，一两秒。"""
+    env = dict(os.environ, **acc_env(kind, aid))
+    out = {"logged": False, "email": ""}
+    try:
+        if kind == "claude":
+            r = subprocess.run(["claude", "auth", "status"], env=env, capture_output=True, text=True, timeout=20)
+            d = json.loads(r.stdout)
+            out = {"logged": bool(d.get("loggedIn")), "email": d.get("email") or ""}
+        else:
+            r = subprocess.run(["codex", "login", "status"], env=env, capture_output=True, text=True, timeout=20)
+            out["logged"] = r.returncode == 0 and "Logged in" in (r.stdout + r.stderr)
+            if out["logged"]:        # 邮箱在登录凭证里那段公开信息中，只取这一项
+                with open(os.path.join(env.get("CODEX_HOME") or ACC_HOME["codex"], "auth.json")) as f:
+                    part = json.load(f)["tokens"]["id_token"].split(".")[1]
+                out["email"] = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("email") or ""
     except Exception:
         pass
     return out
@@ -421,8 +515,37 @@ class TmuxBackend:
             return "busy"
         return "idle"
 
-    def add(self, name, kind, cwd, model=""):
-        return add_agent(name, kind, cwd, model)
+    def add(self, name, kind, cwd, model="", account=""):
+        return add_agent(name, kind, cwd, model, account)
+
+    def stop(self, a):
+        """只结束它的 CLI，登记留着。换账号时用。"""
+        sh("tmux", "kill-session", "-t", "=" + a["tmux"])
+        for _ in range(20):
+            if sh("tmux", "has-session", "-t", "=" + a["tmux"])[0] != 0:
+                return
+            time.sleep(0.1)
+
+    def login(self, kind, aid):
+        """开一个终端窗口跑登录。授权要你自己在浏览器里点。"""
+        tm = "room-login-%s-%s" % (kind, aid)
+        sh("tmux", "kill-session", "-t", "=" + tm)
+        cmd = acc_prefix(kind, aid) + ("claude auth login" if kind == "claude" else "codex login")
+        cmd += "; echo; echo '登录步骤结束。回到 agent-room 页面点「刷新状态」，这个窗口可以关掉。'; read _"
+        if sh("tmux", "new-session", "-d", "-s", tm, "-x", "120", "-y", "30", cmd)[0] != 0:
+            return "登录窗口没起来"
+        script = 'tell application "Terminal"\nactivate\ndo script "tmux attach -t %s"\nend tell' % tm
+        return None if sh("osascript", "-e", script)[0] == 0 else "打不开终端窗口。在终端里运行：tmux attach -t " + tm
+
+    def logout(self, kind, aid):
+        if not acc_env(kind, aid):      # 没有自己的目录就是默认账号：绝不能把它登出
+            return
+        env = dict(os.environ, **acc_env(kind, aid))
+        sh("tmux", "kill-session", "-t", "=room-login-%s-%s" % (kind, aid))
+        try:
+            subprocess.run(["claude", "auth", "logout"] if kind == "claude" else ["codex", "logout"], env=env, capture_output=True, timeout=20)
+        except Exception:
+            pass
 
     KEYS = {"up": "Up", "down": "Down", "enter": "Enter", "esc": "Escape"}
 
@@ -453,7 +576,7 @@ class TmuxBackend:
             p = self._transcript(a)
             m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", p or "")
             cmd = "codex resume %s" % m.group(1) if m else "codex"
-        cmd += model_flag(a["kind"], a.get("model", ""))
+        cmd = acc_prefix(a["kind"], a.get("account", "")) + cmd + model_flag(a["kind"], a.get("model", ""))
         code, _ = sh("tmux", "new-session", "-d", "-s", a["tmux"], "-x", "200", "-y", "50", "-c", a["cwd"], cmd)
         time.sleep(2)
         if code != 0 or sh("tmux", "has-session", "-t", "=" + a["tmux"])[0] != 0:
@@ -586,7 +709,7 @@ class DemoBackend:
         return [{"name": n, "kind": d["kind"], "cwd": d["cwd"], "tmux": "room-" + n, "alive": True}
                 for n, d in self.data.items()]
 
-    def add(self, name, kind, cwd, model=""):
+    def add(self, name, kind, cwd, model="", account=""):
         if name in self.data:
             return "已有同名 agent"
         self.data[name] = {"kind": kind, "cwd": cwd, "events": [], "finals": []}
@@ -650,6 +773,7 @@ class Hub:
         self.lock = threading.RLock()
         self.rooms = {}       # id -> room
         self.done = {}        # agent -> 它的最终回复已经处理到第几条
+        self.acc_cache = {}   # (类型, 账号) -> (查的时间, {logged, email})
         self.gone = set()     # 删掉的群的编号：重启后不再从对话记录里还原，编号也不再用
         self.waiting = {}     # agent -> {queue 每次发送所在的会话, base 已同步到第几条最终回复, got 收到几条, last 最近一条的时间}
         self.status = {}
@@ -994,6 +1118,112 @@ class Hub:
             self.waiting.pop(name, None)
             return self.b.restart(a)
 
+    # ---- 账号 ----
+    def accounts(self, fresh=False):
+        """每种 CLI 的账号：默认账号在最前。登录状态要起 CLI 才知道，所以缓存一分钟。"""
+        if isinstance(self.b, DemoBackend):
+            return {"claude": [], "codex": []}
+        extra, reg = load_accounts(), load_registry()
+        out = {}
+        for kind in ("claude", "codex"):
+            out[kind] = []
+            ids = {x["id"] for x in extra if x["kind"] == kind}
+            for a in [{"id": "", "name": "默认账号"}] + [x for x in extra if x["kind"] == kind]:
+                k = (kind, a["id"])
+                if fresh or k not in self.acc_cache or time.time() - self.acc_cache[k][0] > 60:
+                    self.acc_cache[k] = (time.time(), acc_status(kind, a["id"]))
+                used = [x["name"] for x in reg if x["kind"] == kind and (x.get("account", "") if x.get("account", "") in ids else "") == a["id"]]
+                out[kind].append(dict(id=a["id"], name=a["name"], used=used, **self.acc_cache[k][1]))
+        return out
+
+    def account_add(self, kind, name):
+        if isinstance(self.b, DemoBackend):
+            return "演示模式里不能加账号"
+        if kind not in ACC_HOME:
+            return "类型只能是 claude 或 codex"
+        if not ACC_NAME_RE.fullmatch(name) or name == "默认账号":
+            return "账号名可以用中文、字母、数字、下划线、短横线，最长 16 个字"
+        with self.lock:
+            accs = load_accounts()
+            if any(a["kind"] == kind and a["name"] == name for a in accs):
+                return "已有同名账号"
+            aid = secrets.token_hex(3)
+            save_accounts(accs + [{"id": aid, "kind": kind, "name": name}])
+            acc_sync(kind, aid)
+        return None
+
+    def account_login(self, kind, aid):
+        if isinstance(self.b, DemoBackend):
+            return "演示模式里不能登录"
+        if not any(a["id"] == aid and a["kind"] == kind for a in load_accounts()):
+            return "默认账号在它自己的终端里登录" if not aid else "没有这个账号"
+        self.acc_cache.pop((kind, aid), None)
+        return self.b.login(kind, aid)
+
+    def account_del(self, kind, aid):
+        if isinstance(self.b, DemoBackend):
+            return "演示模式里没有账号"
+        with self.lock:
+            accs = load_accounts()
+            if not any(a["id"] == aid and a["kind"] == kind for a in accs):
+                return "没有这个账号"
+            using = [a["name"] for a in load_registry() if a["kind"] == kind and a.get("account") == aid]
+            if using:
+                return "还有 agent 在用这个账号：%s。先把它们切到别的账号" % "、".join(using)
+            self.b.logout(kind, aid)
+            d = acc_dir(kind, aid)
+            for n in os.listdir(d) if os.path.isdir(d) else []:      # 链接只删链接本身，原目录里的东西不动
+                p = os.path.join(d, n)
+                if os.path.islink(p) or not os.path.isdir(p):
+                    os.unlink(p)
+                else:
+                    shutil.rmtree(p, ignore_errors=True)
+            if os.path.isdir(d):
+                os.rmdir(d)
+            save_accounts([a for a in accs if not (a["id"] == aid and a["kind"] == kind)])
+            self.acc_cache.pop((kind, aid), None)
+        return None
+
+    def account_switch(self, name, aid):
+        """让一个 agent 换账号：停掉它的 CLI，用另一个账号接着同一个会话启动。"""
+        if isinstance(self.b, DemoBackend):
+            return "演示模式里没有账号"
+        with self.lock:
+            a = next((x for x in self.b.agents() if x["name"] == name), None)
+            if not a:
+                return "没有这个 agent"
+            if a.get("tty"):
+                return "它是接入的会话，页面管不了它的终端。先用 agent-room move 把它转到后台终端"
+            if aid and not any(x["id"] == aid and x["kind"] == a["kind"] for x in load_accounts()):
+                return "没有这个账号"
+            if a.get("account", "") == aid:
+                return "它已经在用这个账号"
+            if a["alive"] and (name in self.waiting or self.b.status(a) in ("busy", "needs_you")):
+                return "它还在干活或在等你确认，等它停下来再换"
+            st = acc_status(a["kind"], aid)
+            self.acc_cache[(a["kind"], aid)] = (time.time(), st)
+            if not st["logged"]:
+                return "这个账号还没登录，先在「账号」里登录"
+            old, fresh = a.get("account", ""), a["kind"] == "codex" and not self.b._transcript(a)
+
+            def put(acc):
+                reg = load_registry()
+                for x in reg:
+                    if x["name"] == name:
+                        x["account"] = acc
+                        if fresh:
+                            x["started"] = time.time()      # 它还没说过话，没有可接的会话：新开的那份记录从现在起认
+                save_registry(reg)
+
+            self.b.stop(a)
+            put(aid)
+            err = self.b.restart(dict(a, alive=False, account=aid))
+            if err:
+                put(old)
+                back = self.b.restart(dict(a, alive=False, account=old))
+                return "换账号没成功（%s）。%s" % (err, "已经用原来的账号重新启动" if not back else "原来的账号也没启动起来，点「重新启动」再试")
+        return None
+
     def press(self, name, key):
         with self.lock:
             a = next((x for x in self.b.agents() if x["name"] == name), None)
@@ -1130,7 +1360,7 @@ class Hub:
                     return "busy"
                 return s
             return {
-                "agents": [{"name": a["name"], "kind": a["kind"], "cwd": a["cwd"], "tmux": a.get("tmux", ""), "model": a.get("model", ""), "status": st(a), "joined": bool(a.get("tty")),
+                "agents": [{"name": a["name"], "kind": a["kind"], "cwd": a["cwd"], "tmux": a.get("tmux", ""), "model": a.get("model", ""), "account": a.get("account", ""), "status": st(a), "joined": bool(a.get("tty")),
                             "screen": self.b.screens.get(a["name"], "") if st(a) == "needs_you" else "",
                             "keys": self.b.can_key(a),
                             "ins": (self.waiting.get(a["name"]) or {}).get("queue", [])} for a in agents],
@@ -1140,7 +1370,7 @@ class Hub:
                                       for x in r["relays"] if x["i"] < len(x["order"])]}
                           for r in self.rooms.values() if r["kind"] == "group" or r["id"][3:] in live],
                 "models": model_choices(), "model_default": load_models(), "ui": int(os.path.getmtime(WEB)),
-                "max_hops": MAX_HOPS, "boot": self.boot, "fkey": self.fkey, "ready": self.ready, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
+                "max_hops": MAX_HOPS, "accounts": {k: [{"id": x["id"], "name": x["name"]} for x in load_accounts() if x["kind"] == k] for k in ACC_HOME}, "boot": self.boot, "fkey": self.fkey, "ready": self.ready, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
                 "home": os.path.join(HOME, "myprojects") if os.path.isdir(os.path.join(HOME, "myprojects")) else HOME,
             }
 
@@ -1287,6 +1517,8 @@ def serve(room, port, token, open_browser):
                 except Exception:
                     have = None
                 self._json(dict(room.state(have), remote=who == "remote"))
+            elif self.path.split("?")[0] == "/api/accounts":
+                self._json(room.accounts("fresh" in self.path))
             elif self.path.startswith("/upload/"):     # 页面里点开看粘贴过的图片
                 m = re.fullmatch(r"/upload/([0-9a-f]{12})/([0-9a-f-]+\.(png|jpg|gif|webp))", self.path)
                 f = os.path.join(UPLOADS, m.group(1), m.group(2)) if m else ""
@@ -1336,6 +1568,7 @@ def serve(room, port, token, open_browser):
                 self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
             elif self.path == "/api/add":
                 name, kind, model = str(d.get("name", "")).strip(), d.get("kind"), str(d.get("model") or "").strip()
+                account = str(d.get("account") or "")
                 cwd = os.path.abspath(os.path.expanduser(str(d.get("cwd") or "~").strip()))
                 if not NAME_RE.fullmatch(name):
                     err = NAME_HINT
@@ -1345,9 +1578,11 @@ def serve(room, port, token, open_browser):
                     err = "目录不存在：" + cwd
                 elif model and not MODEL_RE.fullmatch(model):
                     err = "模型名只能用字母、数字和 . _ - : [ ]"
+                elif account and not any(x["id"] == account and x["kind"] == kind for x in load_accounts()):
+                    err = "没有这个账号"
                 else:
                     with room.lock:
-                        err = room.b.add(name, kind, cwd, model)
+                        err = room.b.add(name, kind, cwd, model, account)
                     if not err and d.get("as_default"):
                         save_model(kind, model)
                 self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
@@ -1373,6 +1608,19 @@ def serve(room, port, token, open_browser):
                 self._json({"ok": True})
             elif self.path == "/api/group_del":
                 err = room.del_group(str(d.get("room")))
+                self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
+            elif self.path.startswith("/api/account_"):
+                kind, aid = str(d.get("kind", "")), str(d.get("id", ""))
+                if self.path == "/api/account_add":
+                    err = room.account_add(kind, str(d.get("name", "")).strip())
+                elif self.path == "/api/account_login":
+                    err = "登录要在电脑前操作：它会在电脑上打开终端和浏览器" if who == "remote" else room.account_login(kind, aid)
+                elif self.path == "/api/account_del":
+                    err = room.account_del(kind, aid)
+                elif self.path == "/api/account_switch":
+                    err = room.account_switch(str(d.get("name", "")), str(d.get("account", "")))
+                else:
+                    err = "not found"
                 self._json({"error": err} if err else {"ok": True}, 400 if err else 200)
             elif self.path == "/api/group":
                 self._json({"ok": True, "id": room.new_group(str(d.get("title", "")).strip()[:30])})
@@ -1400,18 +1648,18 @@ def serve(room, port, token, open_browser):
     ThreadingHTTPServer(("0.0.0.0" if remote["enabled"] else "127.0.0.1", port), H).serve_forever()
 
 
-def add_agent(name, kind, cwd, model=""):
+def add_agent(name, kind, cwd, model="", account=""):
     """在 tmux 里启动一个 agent 并登记。成功返回 None，失败返回原因。"""
     # 后台会话用内部编号命名，名字只用于显示和 @
     tm, sid = "room-" + secrets.token_hex(4), str(uuid.uuid4())
     if any(a["name"] == name for a in load_registry()):
         return "已有同名 agent"
-    cmd = ("claude --session-id %s -n %s" % (sid, shlex.quote(name)) if kind == "claude" else "codex") + model_flag(kind, model)
+    cmd = acc_prefix(kind, account) + ("claude --session-id %s -n %s" % (sid, shlex.quote(name)) if kind == "claude" else "codex") + model_flag(kind, model)
     code, _ = sh("tmux", "new-session", "-d", "-s", tm, "-x", "200", "-y", "50", "-c", cwd, cmd)
     if code != 0:
         return "tmux 会话创建失败"
     reg = [a for a in load_registry() if a["name"] != name]
-    reg.append({"name": name, "kind": kind, "tmux": tm, "cwd": cwd, "session_id": sid, "started": time.time(), "model": model})
+    reg.append({"name": name, "kind": kind, "tmux": tm, "cwd": cwd, "session_id": sid, "started": time.time(), "model": model, "account": account})
     save_registry(reg)
     return None
 
