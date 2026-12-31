@@ -336,9 +336,12 @@ class TmuxBackend:
             return p
         # Codex 不让指定会话 id：取启动之后、同目录下最早出现的那份记录。
         # 同一会话后面还会派生出别的记录文件（比如自动审批），所以不能取最新的。
+        # 用创建时间：别的会话一直在写的旧记录，变更时间也是新的。已经被别的 agent 认领的也不要。
+        born = lambda f: getattr(os.stat(f), "st_birthtime", None) or os.path.getctime(f)
+        taken = {x.get("transcript") for x in load_registry() if x["name"] != a["name"]}
         files = [f for f in glob.glob(os.path.join(HOME, ".codex", "sessions", "*", "*", "*", "rollout-*.jsonl"))
-                 if os.path.getctime(f) >= a["started"] - 5]
-        for f in sorted(files, key=os.path.getctime):
+                 if f not in taken and born(f) >= a["started"] - 5]
+        for f in sorted(files, key=born):
             try:
                 meta = json.loads(open(f).readline()).get("payload", {})
             except Exception:
