@@ -884,8 +884,8 @@ function renderAccounts(list, top) {
     add.append(inp, b); h.append(add);
     (accData[kind] || []).forEach(x => {
       const row = el("div", "acc"), who = el("div", "who");
-      const info = x.logged ? [x.email || "已登录", x.name ? x.team : ""].filter(Boolean).join(" · ") : "未登录";      // 没起名时团队信息已经当名字显示了
-      who.append(el("b", null, x.label), el("small", x.logged ? null : "off", info + (x.used.length ? " · 在用：" + x.used.join("、") : "")));
+      who.append(el("b", null, x.label));
+      if (!x.logged) who.append(el("small", "off", "未登录"));
       const ul = usageRows(x); if (ul) who.append(ul);
       row.append(who);
       const rn = el("button", "btn", "改名");
