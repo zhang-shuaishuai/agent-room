@@ -802,11 +802,12 @@ $("model").onchange = () => { const o = $("model").value === "__other"; $("model
 document.querySelectorAll("input[name=kind]").forEach(i => i.onchange = () => { fillModels(); fillAccounts(); });
 // ---- 账号 ----
 const extraAcc = kind => (S.accounts || {})[kind] || [];       // 默认账号之外的
-const accName = a => (extraAcc(a.kind).find(x => x.id === a.account) || { name: "默认账号" }).name;
+const defAcc = kind => (S.acc_default || {})[kind] || "默认账号";
+const accName = a => (extraAcc(a.kind).find(x => x.id === a.account) || { name: defAcc(a.kind) }).name;
 function fillAccounts() {
   const kind = agentKind(), list = kind === "join" ? [] : extraAcc(kind), sel = $("account");
   $("accRow").style.display = list.length ? "" : "none";
-  sel.replaceChildren(new Option("默认账号", ""), ...list.map(x => new Option(x.name, x.id)));
+  sel.replaceChildren(new Option(defAcc(kind), ""), ...list.map(x => new Option(x.name, x.id)));
 }
 async function loadAccounts(fresh) { return (await fetch("/api/accounts" + (fresh ? "?fresh" : ""))).json(); }
 let accData = null, accMsg = "", accBusy = false;
@@ -828,21 +829,30 @@ function renderAccounts(list, top) {
     h.append(el("h3", null, label));
     (accData[kind] || []).forEach(x => {
       const row = el("div", "acc"), who = el("div", "who");
-      const info = x.logged ? [x.email || "已登录", x.team].filter(Boolean).join(" · ") : "未登录";
-      who.append(el("b", null, x.name), el("small", x.logged ? null : "off", info + (x.used.length ? " · 在用：" + x.used.join("、") : "")));
+      const info = x.logged ? [x.email || "已登录", x.name ? x.team : ""].filter(Boolean).join(" · ") : "未登录";      // 没起名时团队信息已经当名字显示了
+      who.append(el("b", null, x.label), el("small", x.logged ? null : "off", info + (x.used.length ? " · 在用：" + x.used.join("、") : "")));
       row.append(who);
+      const rn = el("button", "btn", "改名");
+      rn.onclick = () => {       // 就地改：名字换成输入框
+        const inp = el("input"), ok = el("button", "btn primary", "保存");
+        inp.type = "text"; inp.value = x.name; inp.maxLength = 16; inp.placeholder = "留空就用团队信息来称呼"; inp.autocomplete = "off";
+        ok.onclick = () => act("/api/account_rename", { kind, id: x.id, name: inp.value.trim() });
+        inp.onkeydown = e => { if (e.key === "Enter" && !e.isComposing) ok.click(); };
+        row.replaceChildren(inp, ok); inp.style.flex = "1"; inp.style.minWidth = "0"; inp.focus();
+      };
+      row.append(rn);
       if (x.id) {
         const lg = el("button", "btn" + (x.logged ? "" : " primary"), x.logged ? "重新登录" : "登录");
         lg.onclick = () => act("/api/account_login", { kind, id: x.id }, "已在电脑上打开登录窗口。在浏览器里选好要用的团队并完成授权，再点「刷新状态」。");
         const del = el("button", "btn", "删除");
-        del.onclick = async () => { if (await ask("删除账号「" + x.name + "」？", "会退出这个账号的登录。\n配置和对话记录是共用的，不受影响。", "删除", true)) act("/api/account_del", { kind, id: x.id }); };
+        del.onclick = async () => { if (await ask("删除账号「" + x.label + "」？", "会退出这个账号的登录。\n配置和对话记录是共用的，不受影响。", "删除", true)) act("/api/account_del", { kind, id: x.id }); };
         row.append(lg, del);
       }
       h.append(row);
     });
     const add = el("div", "accadd"), inp = el("input"), b = el("button", "btn", "新增账号");
-    inp.type = "text"; inp.placeholder = "给新账号起个名字，例如 个人"; inp.maxLength = 16; inp.autocomplete = "off";
-    b.onclick = () => { if (inp.value.trim()) act("/api/account_add", { kind, name: inp.value.trim() }, "已新增。点它后面的「登录」。"); };
+    inp.type = "text"; inp.placeholder = "名字可以不填，登录后用团队信息来称呼"; inp.maxLength = 16; inp.autocomplete = "off";
+    b.onclick = () => act("/api/account_add", { kind, name: inp.value.trim() }, "已新增。点它后面的「登录」。");
     add.append(inp, b); h.append(add);
   });
   h.append(el("div", "err", accMsg));
@@ -859,7 +869,7 @@ async function openSwitch(name) {
   all.forEach(x => {
     const mine = x.id === (extraAcc(a.kind).some(y => y.id === a.account) ? a.account : "");
     const b = el("button", "pick"); b.disabled = mine || !x.logged;
-    b.append(x.name + (mine ? "（当前）" : ""), el("small", null, x.logged ? [x.email || "已登录", x.team].filter(Boolean).join(" · ") : "未登录，先在左下角「账号」里登录"));
+    b.append(x.label + (mine ? "（当前）" : ""), el("small", null, x.logged ? [x.email || "已登录", x.team].filter(Boolean).join(" · ") : "未登录，先在左下角「账号」里登录"));
     b.onclick = async () => {
       list.querySelectorAll("button").forEach(y => y.disabled = true); $("errSw").textContent = "正在换，要几秒…";
       const r = await post("/api/account_switch", { name, account: x.id });

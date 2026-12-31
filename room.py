@@ -141,7 +141,7 @@ def model_choices():
 # ---- 账号 ----
 # 默认账号就是 CLI 原来的登录，什么都不改。额外的账号各有一个目录，CLI 启动时用环境变量指过去：
 # 里面只有登录信息是它自己的，配置、技能、对话记录都是指回原目录的链接，所以换账号不换上下文。
-ACCOUNTS = os.path.join(CONF, "accounts.json")      # [{id, kind, name}]
+ACCOUNTS = os.path.join(CONF, "accounts.json")      # [{id, kind, name}]。id 为空的那条只记你给默认账号起的名字
 ACC_DIR = os.path.join(CONF, "accounts")
 ACC_HOME = {"claude": os.path.join(HOME, ".claude"), "codex": os.path.join(HOME, ".codex")}
 ACC_ENV = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
@@ -157,6 +157,7 @@ ACC_SHARE = {
 CLAUDE_JSON_KEEP = ["projects", "mcpServers", "hasCompletedOnboarding", "lastOnboardingVersion", "theme", "installMethod",
                     "autoUpdates", "autoUpdatesProtectedForNative", "optionAsMetaKeyInstalled", "deepLinkTerminal"]
 ACC_NAME_RE = re.compile(r"[\w-]{1,16}")
+ACC_NAME_HINT = "账号名可以用中文、字母、数字、下划线、短横线，最长 16 个字"
 
 
 def load_accounts():
@@ -167,10 +168,25 @@ def load_accounts():
         return []
 
 
-def save_accounts(items):
+def default_names():
+    """你给默认账号起的名字：{类型: 名字}。没起过就没有。"""
+    try:
+        with open(ACCOUNTS) as f:
+            return {a["kind"]: a["name"] for a in json.load(f) if a.get("id") == "" and a.get("kind") in ACC_HOME and a.get("name")}
+    except Exception:
+        return {}
+
+
+def save_accounts(items, defaults=None):
+    defaults = default_names() if defaults is None else defaults
     os.makedirs(CONF, exist_ok=True)
     with open(ACCOUNTS, "w") as f:
-        json.dump(items, f, ensure_ascii=False, indent=1)
+        json.dump(items + [{"id": "", "kind": k, "name": n} for k, n in defaults.items() if n], f, ensure_ascii=False, indent=1)
+
+
+def acc_label(kind, aid, name, team=""):
+    """页面上怎么称呼这个账号：你起的名字优先，没起就用查到的团队信息。"""
+    return name or team or ("默认账号" if not aid else "未命名账号")
 
 
 def acc_dir(kind, aid):
@@ -229,7 +245,8 @@ def acc_status(kind, aid):
                     part = json.load(f)["tokens"]["id_token"].split(".")[1]
                 claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
                 out["email"] = claims.get("email") or ""
-                out["team"] = (claims.get("https://api.openai.com/auth") or {}).get("chatgpt_plan_type") or ""
+                au = claims.get("https://api.openai.com/auth") or {}      # 拿不到团队名，用套餐类型加团队编号的末尾来分辨
+                out["team"] = " · ".join(x for x in (au.get("chatgpt_plan_type"), (au.get("chatgpt_account_id") or "")[-6:]) if x)
     except Exception:
         pass
     return out
@@ -1122,6 +1139,11 @@ class Hub:
             return self.b.restart(a)
 
     # ---- 账号 ----
+    def _team(self, kind, aid):
+        """上次查到的团队信息。只读缓存，没查过就是空。"""
+        c = self.acc_cache.get((kind, aid))
+        return c[1]["team"] if c else ""
+
     def accounts(self, fresh=False):
         """每种 CLI 的账号：默认账号在最前。登录状态要起 CLI 才知道，所以缓存一分钟。"""
         if isinstance(self.b, DemoBackend):
@@ -1131,12 +1153,13 @@ class Hub:
         for kind in ("claude", "codex"):
             out[kind] = []
             ids = {x["id"] for x in extra if x["kind"] == kind}
-            for a in [{"id": "", "name": "默认账号"}] + [x for x in extra if x["kind"] == kind]:
+            for a in [{"id": "", "name": default_names().get(kind, "")}] + [x for x in extra if x["kind"] == kind]:
                 k = (kind, a["id"])
                 if fresh or k not in self.acc_cache or time.time() - self.acc_cache[k][0] > 60:
                     self.acc_cache[k] = (time.time(), acc_status(kind, a["id"]))
                 used = [x["name"] for x in reg if x["kind"] == kind and (x.get("account", "") if x.get("account", "") in ids else "") == a["id"]]
-                out[kind].append(dict(id=a["id"], name=a["name"], used=used, **self.acc_cache[k][1]))
+                st = self.acc_cache[k][1]
+                out[kind].append(dict(id=a["id"], name=a["name"], label=acc_label(kind, a["id"], a["name"], st["team"]), used=used, **st))
         return out
 
     def account_add(self, kind, name):
@@ -1144,15 +1167,38 @@ class Hub:
             return "演示模式里不能加账号"
         if kind not in ACC_HOME:
             return "类型只能是 claude 或 codex"
-        if not ACC_NAME_RE.fullmatch(name) or name == "默认账号":
-            return "账号名可以用中文、字母、数字、下划线、短横线，最长 16 个字"
+        if name and not ACC_NAME_RE.fullmatch(name):
+            return ACC_NAME_HINT
         with self.lock:
             accs = load_accounts()
-            if any(a["kind"] == kind and a["name"] == name for a in accs):
+            if name and (any(a["kind"] == kind and a["name"] == name for a in accs) or default_names().get(kind) == name):
                 return "已有同名账号"
             aid = secrets.token_hex(3)
             save_accounts(accs + [{"id": aid, "kind": kind, "name": name}])
             acc_sync(kind, aid)
+        return None
+
+    def account_rename(self, kind, aid, name):
+        """给账号起名字，默认账号也可以。名字留空 = 用查到的团队信息来称呼。"""
+        if kind not in ACC_HOME:
+            return "类型只能是 claude 或 codex"
+        if name and not ACC_NAME_RE.fullmatch(name):
+            return ACC_NAME_HINT
+        with self.lock:
+            accs, defs = load_accounts(), default_names()
+            names = {a["id"]: a["name"] for a in accs if a["kind"] == kind}
+            names[""] = defs.get(kind, "")
+            if aid not in names:
+                return "没有这个账号"
+            if name and any(n == name for i, n in names.items() if i != aid):
+                return "已有同名账号"
+            if aid:
+                for a in accs:
+                    if a["id"] == aid and a["kind"] == kind:
+                        a["name"] = name
+            else:
+                defs[kind] = name
+            save_accounts(accs, defs)
         return None
 
     def account_login(self, kind, aid):
@@ -1373,7 +1419,8 @@ class Hub:
                                       for x in r["relays"] if x["i"] < len(x["order"])]}
                           for r in self.rooms.values() if r["kind"] == "group" or r["id"][3:] in live],
                 "models": model_choices(), "model_default": load_models(), "ui": int(os.path.getmtime(WEB)),
-                "max_hops": MAX_HOPS, "accounts": {k: [{"id": x["id"], "name": x["name"]} for x in load_accounts() if x["kind"] == k] for k in ACC_HOME}, "boot": self.boot, "fkey": self.fkey, "ready": self.ready, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
+                "max_hops": MAX_HOPS, "accounts": {k: [{"id": x["id"], "name": acc_label(k, x["id"], x["name"], self._team(k, x["id"]))} for x in load_accounts() if x["kind"] == k] for k in ACC_HOME},
+                "acc_default": {k: acc_label(k, "", default_names().get(k, ""), self._team(k, "")) for k in ACC_HOME}, "boot": self.boot, "fkey": self.fkey, "ready": self.ready, "cmd": "agent-room" if shutil.which("agent-room") else "python3 " + os.path.abspath(__file__), "demo": isinstance(self.b, DemoBackend),
                 "home": os.path.join(HOME, "myprojects") if os.path.isdir(os.path.join(HOME, "myprojects")) else HOME,
             }
 
@@ -1616,6 +1663,8 @@ def serve(room, port, token, open_browser):
                 kind, aid = str(d.get("kind", "")), str(d.get("id", ""))
                 if self.path == "/api/account_add":
                     err = room.account_add(kind, str(d.get("name", "")).strip())
+                elif self.path == "/api/account_rename":
+                    err = room.account_rename(kind, aid, str(d.get("name", "")).strip())
                 elif self.path == "/api/account_login":
                     err = "登录要在电脑前操作：它会在电脑上打开终端和浏览器" if who == "remote" else room.account_login(kind, aid)
                 elif self.path == "/api/account_del":
